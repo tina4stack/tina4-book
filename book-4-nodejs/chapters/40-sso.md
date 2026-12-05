@@ -22,6 +22,13 @@ issuer and callback URLs require HTTPS; loopback HTTP remains available for deve
 When configured, Tina4 mounts `GET /auth/login`, `GET /auth/callback`, and
 `POST /auth/logout`. A route collision stops startup with an error.
 
+Startup fails only on a local mistake: a missing setting, a setting out of range,
+or a discovery document that is wrong (another issuer, a missing endpoint). If
+the provider simply can't be reached, Tina4 logs one warning and serves anyway.
+Ordinary routes never contact the provider. The SSO routes fetch discovery when
+they're first used, answer `503` with the error code `SSO_PROVIDER_UNAVAILABLE`
+while the provider is down, and try again at most once every 60 seconds.
+
 ## Use the identity
 
 Secured routes use the same gate as local Tina4 authentication. The normalized
@@ -41,13 +48,19 @@ if (Sso.configured()) {
 | Method | Result |
 | --- | --- |
 | `Sso.configured()` | Reports whether required environment values exist. |
-| `Sso.fromIssuer()` | Creates the client and discovers the issuer. |
+| `Sso.fromIssuer()` | Creates the client and discovers the issuer. Throws `SsoProviderUnavailable` when the provider can't be reached. |
 | `discover(force = false)` | Returns validated metadata. Force refreshes it. |
 | `login(request, returnTo = "/")` | Stores one-use state and returns the authorization URL. |
 | `callback(request, query)` | Validates the callback and regenerates Session. |
 | `identity(request)` | Returns the normalized identity or `null`. |
 | `refresh(request)` | Replaces credentials and identity atomically. |
 | `logout(request, returnTo = "/")` | Destroys Session and returns the safe logout target. |
+
+Sign-out always works. `POST /auth/logout` is public: it ends the local session
+even after the provider's token lifetime has passed, or when there is no session
+at all. `TINA4_SSO_POST_LOGOUT_REDIRECT_URI` defaults to the local return path on
+the origin of `TINA4_SSO_REDIRECT_URI`. A callback with a wrong `state` gets a
+`400` and leaves the sign-in in progress alone, so the real callback still completes.
 
 The return path must be local and absolute. Tina4 rejects schemes, hosts,
 protocol-relative URLs, backslashes, and control characters.
@@ -63,10 +76,21 @@ The runtime does not name providers. Keycloak uses a realm issuer such as
 tenant-specific v2 issuer. Register the exact callback URI and map claims only
 when roles or groups use different names.
 
-Version 3.13.104 supports introspection without another npm package and needs a
-client secret. Selecting `jwks` fails during configuration until the application
-installs a supported cryptography capability. State, nonce, code, and verifier
-are one-use. Logout always destroys the local Session first.
+`TINA4_SSO_VERIFY=introspection` (the default) asks the provider's introspection
+endpoint about the access token and needs a client secret. It also checks the ID
+token's claims: `iss`, `aud` (and `azp`), `exp`, `iat`, `sub` and the nonce, and
+the token's `sub` must match the introspected subject. `iat` is required: a token
+without one, or issued further in the future than `TINA4_SSO_CLOCK_SKEW`
+allows, is refused. A refresh that returns a new ID token is checked the same
+way. `TINA4_SSO_VERIFY=jwks` verifies the ID token's signature against the
+provider's published keys instead, with Node's built-in `crypto` module.
+
+`TINA4_SSO_CLOCK_SKEW` (default 60) is at most 300 seconds and
+`TINA4_SSO_JWKS_MAX_AGE` (default 3600) at most 86400. Write them in plain ASCII
+digits: a larger value, a sign, a decimal point or an exponent fails
+configuration with an error naming the setting.
+
+State, nonce, code, and verifier are one-use. Logout always destroys the local Session first.
 
 When configured, Swagger publishes the issuer discovery URL as an
 `openIdConnect` scheme.
