@@ -70,7 +70,7 @@ Update `.env`:
 
 ```bash
 TINA4_DEBUG=true
-JWT_SECRET=taskflow-dev-secret-change-in-production
+TINA4_SECRET=taskflow-dev-secret-change-in-production
 JWT_EXPIRY=86400
 ```
 
@@ -265,7 +265,7 @@ Tina4::Router.post("/api/auth/login") do |request, response|
   })
 end
 
-Tina4::Router.get("/api/profile", middleware: "auth_middleware") do |request, response|
+Tina4::Router.get("/api/profile", middleware: [method(:auth_middleware)]) do |request, response|
   db = Tina4.database
   user = db.fetch_one("SELECT id, name, email, role, created_at FROM users WHERE id = ?",
     [request.user["user_id"]])
@@ -328,10 +328,10 @@ Authentication works. Save the token for the next steps.
 Create `src/routes/tasks.rb`:
 
 ```ruby
-Tina4::Router.group("/api/tasks", middleware: "auth_middleware") do
+Tina4::Router.group("/api/tasks", middleware: [method(:auth_middleware)]) do
 
   # List tasks with filters
-  Tina4::Router.get("") do |request, response|
+  get("") do |request, response|
     db = Tina4.database
     user_id = request.user["user_id"]
 
@@ -366,7 +366,7 @@ Tina4::Router.group("/api/tasks", middleware: "auth_middleware") do
   end
 
   # Get single task
-  Tina4::Router.get("/{id:int}") do |request, response|
+  get("/{id:int}") do |request, response|
     db = Tina4.database
     id = request.params["id"]
 
@@ -380,7 +380,7 @@ Tina4::Router.group("/api/tasks", middleware: "auth_middleware") do
   end
 
   # Create task
-  Tina4::Router.post("") do |request, response|
+  post("") do |request, response|
     body = request.body
     user_id = request.user["user_id"]
 
@@ -425,7 +425,7 @@ Tina4::Router.group("/api/tasks", middleware: "auth_middleware") do
   end
 
   # Update task
-  Tina4::Router.put("/{id:int}") do |request, response|
+  put("/{id:int}") do |request, response|
     db = Tina4.database
     id = request.params["id"]
     body = request.body
@@ -470,7 +470,7 @@ Tina4::Router.group("/api/tasks", middleware: "auth_middleware") do
   end
 
   # Delete task
-  Tina4::Router.delete("/{id:int}") do |request, response|
+  delete("/{id:int}") do |request, response|
     db = Tina4.database
     id = request.params["id"]
 
@@ -555,7 +555,7 @@ Every endpoint responds. Create. Read. Update. Delete. The CRUD cycle works.
 Create `src/routes/dashboard.rb`:
 
 ```ruby
-Tina4::Router.get("/api/dashboard/stats", middleware: "auth_middleware") do |request, response|
+Tina4::Router.get("/api/dashboard/stats", middleware: [method(:auth_middleware)]) do |request, response|
   user_id = request.user["user_id"]
 
   cache_key = "dashboard:stats:#{user_id}"
@@ -943,7 +943,7 @@ Use the Dockerfile and docker-compose.yml from Chapter 34. Create `.env.producti
 ```bash
 TINA4_DEBUG=false
 TINA4_LOG_LEVEL=WARNING
-JWT_SECRET=your-production-secret-at-least-32-characters
+TINA4_SECRET=your-production-secret-at-least-32-characters
 TINA4_DATABASE_URL=sqlite:///data/app.db
 TINA4_CACHE_BACKEND=redis
 TINA4_CACHE_URL=redis://redis:6379
