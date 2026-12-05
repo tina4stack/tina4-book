@@ -232,7 +232,7 @@ Router.post("/api/login", async (req, res) => {
     }
 
     // Generate a token
-    const secret = process.env.TINA4_SECRET || "tina4-default-secret";
+    const secret = process.env.TINA4_SECRET;
     const token = Auth.getToken({
         user_id: user.id,
         email: user.email,
@@ -337,7 +337,7 @@ function authMiddleware(req, res, next) {
     }
 
     const token = authHeader.substring(7);  // Remove "Bearer " prefix
-    const secret = process.env.TINA4_SECRET || "tina4-default-secret";
+    const secret = process.env.TINA4_SECRET;
 
     const payload = Auth.validToken(token, secret);
     if (payload === null) {
@@ -475,7 +475,7 @@ function requireRole(role: string) {
         }
 
         const token = authHeader.substring(7);
-        const secret = process.env.TINA4_SECRET || "tina4-default-secret";
+        const secret = process.env.TINA4_SECRET;
         const payload = Auth.validToken(token, secret);
         if (payload === null) {
             res({ error: "Invalid or expired token" }, 401);
@@ -677,7 +677,7 @@ import { Router, Auth } from "tina4-nodejs";
 
 Router.post("/api/auth/refresh", async (req, res) => {
     // req.user is populated by auth middleware
-    const secret = process.env.TINA4_SECRET || "tina4-default-secret";
+    const secret = process.env.TINA4_SECRET;
     const newToken = Auth.getToken({
         user_id: req.user.user_id,
         email: req.user.email,
@@ -792,7 +792,7 @@ function authMiddleware(req, res, next) {
     }
 
     const token = authHeader.substring(7);
-    const secret = process.env.TINA4_SECRET || "tina4-default-secret";
+    const secret = process.env.TINA4_SECRET;
 
     const payload = Auth.validToken(token, secret);
     if (payload === null) {
@@ -863,7 +863,7 @@ Router.post("/api/login", async (req, res) => {
         return res.status(401).json({ error: "Invalid email or password" });
     }
 
-    const secret = process.env.TINA4_SECRET || "tina4-default-secret";
+    const secret = process.env.TINA4_SECRET;
     const token = Auth.getToken({
         user_id: user.id,
         email: user.email,
