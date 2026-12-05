@@ -11,7 +11,7 @@ Tina4's API client handles that boilerplate. One configured instance gives you c
 ## 2. Creating a Client
 
 ```ruby
-client = Tina4::Api.new("https://api.example.com")
+client = Tina4::API.new("https://api.example.com")
 ```
 
 All requests use this base URL. Paths are appended to it.
@@ -19,13 +19,15 @@ All requests use this base URL. Paths are appended to it.
 ### With Default Headers
 
 ```ruby
-client = Tina4::Api.new("https://api.example.com", {
+client = Tina4::API.new("https://api.example.com", headers: {
   "Content-Type" => "application/json",
   "Accept"       => "application/json"
 })
 ```
 
-Headers set here are sent with every request.
+Headers set here are sent with every request to the client's base URL, and dropped on a redirect to another origin.
+
+A client built without a base URL (`Tina4::API.new("")`) sends its headers, `Authorization` and `Cookie` included, to the full URL each call names. Its cookie jar stays off: jar cookies belong to a base URL, so they need one.
 
 ---
 
@@ -112,7 +114,7 @@ end
 ### Bearer Token
 
 ```ruby
-client = Tina4::Api.new("https://api.example.com", {
+client = Tina4::API.new("https://api.example.com", headers: {
   "Authorization" => "Bearer #{ENV['API_TOKEN']}",
   "Content-Type"  => "application/json"
 })
@@ -121,7 +123,7 @@ client = Tina4::Api.new("https://api.example.com", {
 ### API Key Header
 
 ```ruby
-client = Tina4::Api.new("https://api.stripe.com", {
+client = Tina4::API.new("https://api.stripe.com", headers: {
   "Authorization" => "Bearer #{ENV['STRIPE_SECRET_KEY']}",
   "Stripe-Version" => "2024-11-20"
 })
@@ -134,7 +136,7 @@ require "base64"
 
 credentials = Base64.strict_encode64("#{ENV['API_USER']}:#{ENV['API_PASS']}")
 
-client = Tina4::Api.new("https://api.example.com", {
+client = Tina4::API.new("https://api.example.com", headers: {
   "Authorization" => "Basic #{credentials}"
 })
 ```
@@ -154,7 +156,7 @@ result = client.get("/admin/users", headers: {
 ## 8. Timeouts
 
 ```ruby
-client = Tina4::Api.new("https://api.slow.com", {}, timeout: 10)
+client = Tina4::API.new("https://api.slow.com", timeout: 10)
 # Raises Tina4::ApiTimeout after 10 seconds with no response
 ```
 
@@ -169,7 +171,7 @@ Default timeout is 30 seconds.
 Tina4::Router.get("/api/weather") do |request, response|
   city = request.params["city"] || "London"
 
-  weather_client = Tina4::Api.new("https://api.openweathermap.org", {
+  weather_client = Tina4::API.new("https://api.openweathermap.org", headers: {
     "Accept" => "application/json"
   })
 
@@ -212,7 +214,7 @@ Define shared clients once and reuse them across routes.
 
 ```ruby
 # src/clients/stripe.rb
-STRIPE = Tina4::Api.new("https://api.stripe.com", {
+STRIPE = Tina4::API.new("https://api.stripe.com", headers: {
   "Authorization"  => "Bearer #{ENV['STRIPE_SECRET_KEY']}",
   "Content-Type"   => "application/json",
   "Stripe-Version" => "2024-11-20"
@@ -281,4 +283,4 @@ A shared client instance with `timeout: 5` applies that timeout to every request
 
 ### 4. Base URL trailing slash
 
-`Tina4::Api.new("https://api.example.com/")` with a trailing slash and `client.get("/products")` with a leading slash double up to `https://api.example.com//products`. Use a base URL without a trailing slash.
+`Tina4::API.new("https://api.example.com/")` with a trailing slash and `client.get("/products")` with a leading slash double up to `https://api.example.com//products`. Use a base URL without a trailing slash.
