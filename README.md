@@ -207,7 +207,7 @@ This repository holds the full Tina4 documentation: one book per supported langu
 41. [GIS and PostGIS](book-4-nodejs/chapters/41-gis.md)
 42. [IoT and MQTT](book-4-nodejs/chapters/42-iot-mqtt.md)
 
-### Book 5: tina4-js - The 1.5KB Reactive Frontend Core
+### Book 5: tina4-js - The Reactive Frontend Core Under 4 KB
 
 [📥 Download PDF](book-5-javascript/Tina4-Javascript-Developer.pdf)
 

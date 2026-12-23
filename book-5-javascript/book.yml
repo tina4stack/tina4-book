@@ -4,7 +4,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-title: "tina4-js — The 1.5KB Reactive Core"
+title: "tina4-js — The Reactive Core Under 4 KB"
 subtitle: "Signals, Web Components, and a frontend you can fit in your head"
 accent: "#06b6d4"
 version: "v3.12.4"

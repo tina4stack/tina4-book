@@ -340,7 +340,7 @@ def build_pdf():
         rightMargin=1*inch,
         topMargin=0.8*inch,
         bottomMargin=0.8*inch,
-        title="tina4-js: The 1.5KB Reactive Core",
+        title="tina4-js: The Reactive Core Under 4 KB",
         author="Andre van Zuydam",
         subject="A practical guide to building modern web applications with tina4-js",
     )
