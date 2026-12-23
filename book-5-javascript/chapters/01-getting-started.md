@@ -8,7 +8,7 @@ A terminal. A single command. A browser tab. In five minutes you will have a run
 
 ## 1. What Is tina4-js
 
-tina4-js is a reactive JavaScript framework with a 1.5KB gzipped core. The full framework ships under 6KB gzipped. Eight modules, each solving one problem:
+tina4-js is a reactive JavaScript framework with a core under 4 KB gzipped. An app that uses every module (debug aside) ships about 9 KB of it, gzipped. Eight modules, each solving one problem:
 
 - **Signals** for reactive state -- no stores, no reducers, no actions
 - **Tagged template literals** for DOM rendering -- no JSX, no virtual DOM, no compiler
@@ -332,7 +332,7 @@ Development is done. Time to ship:
 npm run build
 ```
 
-Vite bundles everything into `dist/`. The tina4-js runtime adds under 6KB to your bundle. Your entire app -- framework, routes, components, everything -- will likely be smaller than React's runtime alone.
+Vite bundles everything into `dist/`. The tina4-js runtime adds about 3 to 9 KB gzipped to your bundle, depending on the modules you import. Your entire app -- framework, routes, components, everything -- will likely be smaller than React's runtime alone.
 
 To preview the production build:
 
