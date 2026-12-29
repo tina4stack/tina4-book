@@ -1558,7 +1558,7 @@ export const meta = { noAuth: true };
 export default async function (req: Tina4Request, res: Tina4Response) {
     // ... validate credentials ...
 
-    const redirectUrl: string = req.params.redirect || "/dashboard";
+    const redirectUrl: string = req.query.redirect || "/dashboard";
 
     return res.json({
         token,
