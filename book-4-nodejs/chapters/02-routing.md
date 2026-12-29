@@ -27,7 +27,7 @@ import { startServer } from "tina4-nodejs";
 startServer();
 ```
 
-`Router.get()` adds the route to Tina4's default router, and `startServer()` takes the routes from that router once, as it starts. The import has to run first. A `Router.get()` call inside a discovered `get.ts` runs too late, and its route is never served.
+`Router.get()` adds the route to Tina4's default router, and `startServer()` takes the routes from that router once, as it starts. The import has to run first. A `Router.get()` call inside a discovered `get.ts` is served too from the release after 3.13.173 ([tina4-nodejs#321](https://github.com/tina4stack/tina4-nodejs/pull/321)). On 3.13.173 and earlier it runs too late, and its route is never served.
 
 Start the server with `tina4 serve` and visit `http://localhost:7148/hello`:
 
