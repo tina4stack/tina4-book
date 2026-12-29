@@ -76,7 +76,6 @@ end
 ## 5. Using Services in Route Handlers
 
 ```ruby
-# @noauth
 Tina4::Router.get("/api/users") do |request, response|
   db = Tina4::Container.resolve(:database)
 

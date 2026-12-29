@@ -513,7 +513,6 @@ Create `src/routes/email_queue.rb`:
 ```ruby
 queue = Tina4::Queue.new(topic: "emails")
 
-# @noauth
 Tina4::Router.post("/api/emails/send") do |request, response|
   body = request.body
 
@@ -536,7 +535,7 @@ Tina4::Router.post("/api/emails/send") do |request, response|
     message: "Email queued for sending",
     job_id: job.id
   }, 201)
-end
+end.no_auth
 
 Tina4::Router.get("/api/emails/queue") do |request, response|
   count = queue.size

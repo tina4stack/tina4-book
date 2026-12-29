@@ -167,7 +167,6 @@ Default timeout is 30 seconds.
 ## 9. Using the Client in Route Handlers
 
 ```ruby
-# @noauth
 Tina4::Router.get("/api/weather") do |request, response|
   city = request.query["city"] || "London"
 

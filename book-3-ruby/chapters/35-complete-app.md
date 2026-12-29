@@ -220,7 +220,6 @@ end
 Create `src/routes/auth.rb`:
 
 ```ruby
-# @noauth
 Tina4::Router.post("/api/auth/register") do |request, response|
   body = request.body
 
@@ -241,9 +240,8 @@ Tina4::Router.post("/api/auth/register") do |request, response|
 
   user = db.fetch_one("SELECT id, name, email, role FROM users WHERE id = last_insert_rowid()")
   response.json({ message: "Registration successful", user: user }, 201)
-end
+end.no_auth
 
-# @noauth
 Tina4::Router.post("/api/auth/login") do |request, response|
   body = request.body
 
@@ -263,7 +261,7 @@ Tina4::Router.post("/api/auth/login") do |request, response|
     token: token,
     user: { id: user[:id], name: user[:name], email: user[:email], role: user[:role] }
   })
-end
+end.no_auth
 
 Tina4::Router.get("/api/profile", middleware: [method(:auth_middleware)]) do |request, response|
   db = Tina4.database

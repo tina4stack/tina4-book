@@ -653,7 +653,6 @@ curl -X POST http://localhost:7147/api/notify/reset \
 Create `src/routes/notifications.rb`:
 
 ```ruby
-# @noauth
 Tina4::Router.post("/api/notify/welcome") do |request, response|
   body = request.body
 
@@ -665,9 +664,8 @@ Tina4::Router.post("/api/notify/welcome") do |request, response|
   })
 
   response.json({ message: "Welcome email queued" })
-end
+end.no_auth
 
-# @noauth
 Tina4::Router.post("/api/notify/order") do |request, response|
   body = request.body
 
@@ -679,9 +677,8 @@ Tina4::Router.post("/api/notify/order") do |request, response|
   })
 
   response.json({ message: "Order confirmation email queued" })
-end
+end.no_auth
 
-# @noauth
 Tina4::Router.post("/api/notify/reset") do |request, response|
   body = request.body
 
@@ -693,7 +690,7 @@ Tina4::Router.post("/api/notify/reset") do |request, response|
   })
 
   response.json({ message: "Password reset email queued" })
-end
+end.no_auth
 ```
 
 ---

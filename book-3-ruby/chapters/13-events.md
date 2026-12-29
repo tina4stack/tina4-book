@@ -194,7 +194,6 @@ Wire events into your HTTP layer to keep handlers thin.
 ```ruby
 # src/routes/orders.rb
 
-# @noauth
 Tina4::Router.post("/api/orders") do |request, response|
   body = request.body
 
@@ -208,7 +207,7 @@ Tina4::Router.post("/api/orders") do |request, response|
   Tina4::Events.emit("order.placed", order)
 
   response.json({ message: "Order received", order_id: order[:id] }, 201)
-end
+end.no_auth
 ```
 
 ```ruby

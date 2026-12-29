@@ -345,7 +345,6 @@ end
 The "remember me" pattern uses a long-lived cookie to re-authenticate users after their session expires.
 
 ```ruby
-# @noauth
 Tina4::Router.post("/login") do |request, response|
   body = request.body
   db = Tina4.database
@@ -386,7 +385,7 @@ Tina4::Router.post("/login") do |request, response|
     message: "Login successful",
     user: { id: user[:id], name: user[:name] }
   })
-end
+end.no_auth
 ```
 
 ---
