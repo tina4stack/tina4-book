@@ -314,17 +314,21 @@ async def status_handler(connection, event, data):
 Use `connection.close()` to close the connection from the server side:
 
 ```python
+from tina4_python.core.router import websocket, secured
+
+@secured()
 @websocket("/ws/secure")
 async def secure_handler(connection, event, data):
     if event == "open":
-        token = connection.params.get("token")
-        if not token or not valid_token(token):
-            await connection.send_json({"error": "Unauthorized"})
+        if connection.auth.get("role") != "admin":
+            await connection.send_json({"error": "Admins only"})
             await connection.close()
             return
 
-        await connection.send_json({"type": "welcome"})
+        await connection.send_json({"type": "welcome", "user_id": connection.auth["user_id"]})
 ```
+
+`@secured()` makes Tina4 check the token on the upgrade, before your handler runs. The client sends it as an `Authorization: Bearer` header, as the `bearer` subprotocol (`new WebSocket(url, ["bearer", token])` in a browser), or as `?token=` on the URL. A missing or invalid token gets `401 Unauthorized` and the connection never opens. When it does open, `connection.auth` holds the token's verified payload. Don't read the token from `connection.params`: that only holds the `{name}` parts of the route path.
 
 ### Connection Methods Summary
 
@@ -337,6 +341,7 @@ async def secure_handler(connection, event, data):
 | `await connection.close()` | Close this connection from the server side |
 | `connection.id` | Unique identifier for this connection |
 | `connection.params` | Path parameters extracted from the URL |
+| `connection.auth` | The verified token payload on a `@secured()` route, `None` on a public one |
 | `connection.connection_count()` | Number of active connections on this path |
 
 ---
