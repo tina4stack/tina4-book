@@ -4,7 +4,7 @@
 
 Every web application maps URLs to code. A browser requests `/products`. The framework finds the handler for `/products`. Runs it. Sends back the result. That mapping is routing.
 
-In Tina4 Node.js, you define routes in TypeScript files inside `src/routes/`. Every `.ts` file in that directory -- and its subdirectories -- is auto-loaded when the server starts. No registration files. No central config. Drop a file in. It works.
+In Tina4 Node.js, routes live in TypeScript files inside `src/routes/`. When the server starts, Tina4 walks that directory and its subdirectories and loads every file named after an HTTP method: `get.ts`, `post.ts`, `put.ts`, `patch.ts`, or `delete.ts`. The folder path becomes the URL. No registration files. No central config. Drop a `get.ts` in. It works. Any other file in `src/routes/` is left alone.
 
 Tina4 supports two routing styles: **explicit registration** with the `Router` class, and **file-based routing** where the file path becomes the URL.
 
@@ -18,7 +18,18 @@ Router.get("/hello", async (req, res) => {
 });
 ```
 
-Save that as `src/routes/hello.ts`, start the server with `tina4 serve`, and visit `http://localhost:7148/hello`:
+Save that as `src/routes/hello.ts`. Tina4 does not load this file on its own: `hello.ts` is not named after a method, so discovery skips it. Import it in `app.ts`, before `startServer()`:
+
+```typescript
+import "./src/routes/hello";
+import { startServer } from "tina4-nodejs";
+
+startServer();
+```
+
+`Router.get()` adds the route to Tina4's default router, and `startServer()` takes the routes from that router once, as it starts. The import has to run first. A `Router.get()` call inside a discovered `get.ts` runs too late, and its route is never served.
+
+Start the server with `tina4 serve` and visit `http://localhost:7148/hello`:
 
 ```json
 {"message":"Hello, World!"}
@@ -32,6 +43,8 @@ export default async (req, res) => {
 };
 ```
 
+This one needs no import. The file name is the method, the folder is the path, and Tina4 finds it.
+
 Both approaches produce identical results. Use whichever you prefer -- or mix them.
 
 ---
@@ -39,6 +52,8 @@ Both approaches produce identical results. Use whichever you prefer -- or mix th
 ## 2. HTTP Methods
 
 Tina4 supports all five standard HTTP methods. Each one has a static method on the `Router` class:
+
+> **Default auth policy.** `POST`, `PUT`, `PATCH`, and `DELETE` routes are secured by default: without a bearer token they return `401 Unauthorized`. The write routes in this chapter chain `.noAuth()` so the `curl` commands work without setting up auth first. In production, leave the default alone and send an `Authorization: Bearer <token>` header. Chapter 8 covers tokens.
 
 ```typescript
 import { Router } from "tina4-nodejs";
@@ -49,22 +64,22 @@ Router.get("/products", async (req, res) => {
 
 Router.post("/products", async (req, res) => {
     return res.status(201).json({ action: "create a product" });
-});
+}).noAuth();
 
 Router.put("/products/{id}", async (req, res) => {
     const id = req.params.id;
     return res.json({ action: `replace product ${id}` });
-});
+}).noAuth();
 
 Router.patch("/products/{id}", async (req, res) => {
     const id = req.params.id;
     return res.json({ action: `update product ${id}` });
-});
+}).noAuth();
 
 Router.delete("/products/{id}", async (req, res) => {
     const id = req.params.id;
     return res.json({ action: `delete product ${id}` });
-});
+}).noAuth();
 ```
 
 For file-based routing, the HTTP method is the filename:
@@ -123,7 +138,7 @@ curl -X DELETE http://localhost:7148/products/42
 
 ### HEAD and OPTIONS: automatic, no boilerplate
 
-Tina4 handles `HEAD` and `OPTIONS` for you. **You don't register them.** They follow from your `router.get(...)` / `router.post(...)` / etc. routes:
+Tina4 handles `HEAD` and `OPTIONS` for you. **You don't register them.** They follow from your `Router.get(...)` / `Router.post(...)` / etc. routes:
 
 - **`HEAD`** is identical to `GET` except the response carries no body (RFC 9110 §9.3.2). Every `GET` route automatically responds to `HEAD`: the framework strips the response body on the way out and preserves `Content-Length` pointing at the byte count the equivalent `GET` would have sent. Cache validators, link checkers, and uptime probes work without you writing anything.
 - **`OPTIONS`** on any registered path returns `204 No Content` with an `Allow:` header listing every method the path supports (RFC 9110 §9.3.7).
@@ -135,7 +150,7 @@ Tina4 handles `HEAD` and `OPTIONS` for you. **You don't register them.** They fo
 curl -sI http://localhost:7148/products
 # HTTP/1.1 200 OK
 # Content-Type: application/json
-# Content-Length: 33
+# Content-Length: 30
 
 # OPTIONS - discover what the path supports
 curl -sI -X OPTIONS http://localhost:7148/products
@@ -148,25 +163,24 @@ curl -sI -X PUT http://localhost:7148/products
 # Allow: GET, POST, HEAD, OPTIONS
 ```
 
-### Explicit `router.head()` and `router.options()` registration
+### Registering HEAD and OPTIONS yourself
 
-The automatic behaviour is enough for 95% of apps. When you need custom HEAD or OPTIONS handlers, register them explicitly:
+The automatic behaviour is enough for 95% of apps. When you need custom HEAD or OPTIONS handlers, register them with `Router.add()`, which takes the method name:
 
 ```typescript
-import { Router } from "@tina4/core";
-const router = new Router();
+import { Router } from "tina4-nodejs";
 
 // HEAD handler that doesn't run the full GET body - useful for
 // expensive endpoints where the client only needs to check existence
 // or read validators (ETag, Last-Modified).
-router.head("/expensive/{id}", async (req, res) => {
+Router.add("HEAD", "/expensive/{id}", async (req, res) => {
   res.raw.setHeader("ETag", computeEtag(req.params.id));
   return res({});
 });
 
 // OPTIONS handler that returns more than just Allow - for example
 // a discovery endpoint.
-router.options("/api/discovery", async (_req, res) => {
+Router.add("OPTIONS", "/api/discovery", async (_req, res) => {
   return res({ version: "v1", endpoints: [] });
 });
 ```
@@ -209,7 +223,7 @@ curl http://localhost:7148/users/5/posts/99
 
 Notice `user_id` came back as the string `"5"`, not the integer `5`. Path parameters are strings by default.
 
-> **Auto-casting:** Tina4 automatically casts path parameter values that are purely numeric to numbers. For example, requesting `/users/42/posts/99` will give you `req.params.id` as the number `42` and `req.params.postId` as the number `99` -- no explicit `:int` type hint required. The `:int` type hint adds validation (rejecting non-numeric values with a 404), but the auto-casting happens regardless.
+An untyped parameter stays a string even when it looks like a number. To get a number, give the parameter a type.
 
 ### Typed Parameters
 
@@ -235,14 +249,14 @@ curl http://localhost:7148/orders/42
 {"order_id":42,"type":"number"}
 ```
 
-Pass a non-integer value and the route refuses to match. You get a 404:
+Pass a non-integer value and the route refuses to match. You get a 404. A browser sees Tina4's error page. Ask for JSON and you get the error as JSON:
 
 ```bash
-curl http://localhost:7148/orders/abc
+curl -H "Accept: application/json" http://localhost:7148/orders/abc
 ```
 
 ```json
-{"error":"Not found","path":"/orders/abc","status":404}
+{"error":true,"code":"NOT_FOUND","message":"Not Found","status":404,"request_id":"3f9eee90"}
 ```
 
 Supported types:
@@ -306,11 +320,11 @@ curl http://localhost:7148/products/42
 
 ```bash
 # Integer route -- non-integer gives a 404
-curl http://localhost:7148/products/abc
+curl -H "Accept: application/json" http://localhost:7148/products/abc
 ```
 
 ```json
-{"error":"Not found","path":"/products/abc","status":404}
+{"error":true,"code":"NOT_FOUND","message":"Not Found","status":404,"request_id":"7c41d2e0"}
 ```
 
 ```bash
@@ -534,48 +548,42 @@ Middleware runs in order: `logRequest` first, then `requireApiKey`, then `requir
 
 ---
 
-## 7. Route Decorators: @noauth and @secured
+## 7. Public and Protected Routes
 
-Tina4 provides two special decorators for controlling authentication on routes.
+Every route starts with a default: `GET` is public, and `POST`, `PUT`, `PATCH`, and `DELETE` need a token. One chained method flips that default for a single route.
 
-### @noauth -- Public Routes
+### .noAuth() -- Public Write Routes
 
-When your application has global authentication middleware, `@noauth` marks specific routes as public:
+`POST`, `PUT`, `PATCH`, and `DELETE` routes need a bearer token by default. Chain `.noAuth()` to make one public, such as a contact form or a webhook:
 
 ```typescript
 import { Router } from "tina4-nodejs";
 
-/**
- * @noauth
- */
-Router.get("/api/public/info", async (req, res) => {
-    return res.json({
-        app: "My Store",
-        version: "1.0.0"
-    });
-});
+Router.post("/api/contact", async (req, res) => {
+    return res.status(201).json({ received: true });
+}).noAuth();
 ```
 
-The `@noauth` decorator tells Tina4 to skip authentication checks for this route, even with global auth middleware configured in `.env`.
+```bash
+curl -X POST http://localhost:7148/api/contact
+# 201 Created
+```
 
-### @secured -- Protected GET Routes
+### Protected GET Routes
 
-The `@secured` annotation marks a GET route as requiring authentication:
+`GET` routes are public by default. Chain `.secure()`, covered in the next section, when a `GET` route must require a token:
 
 ```typescript
 import { Router } from "tina4-nodejs";
 
-/**
- * @secured
- */
 Router.get("/api/profile", async (req, res) => {
     return res.json({
         user: req.user
     });
-});
+}).secure();
 ```
 
-By default, `POST`, `PUT`, `PATCH`, and `DELETE` routes are considered secured. `GET` routes are not -- they are public unless you add `@secured`.
+A JSDoc comment such as `/** @secured */` above a route does nothing in Tina4 Node.js. The route stays public. Use the chained methods.
 
 ---
 
@@ -699,37 +707,32 @@ Tina4 uses this template for any unmatched route when the file exists.
 
 ## 10. Route Listing via CLI
 
-As your application grows, you need visibility into all registered routes. The CLI provides it:
+As your application grows, you need visibility into its routes. `tina4 routes` lists the ones Tina4 discovers from files in `src/routes/`. With `src/routes/hello/get.ts` from Section 1 and the three `products` files listed in Section 2 in place:
 
 ```bash
 tina4 routes
 ```
 
 ```
-Method   Path                          Middleware          Auth
-------   ----                          ----------          ----
-GET      /hello                        -                   public
-GET      /products                     -                   public
-POST     /products                     -                   secured
-PUT      /products/{id}                -                   secured
-PATCH    /products/{id}                -                   secured
-DELETE   /products/{id}                -                   secured
-GET      /api/v1/users                 -                   public
-GET      /api/v1/users/{id:int}        -                   public
-POST     /api/v1/users                 -                   secured
-GET      /api/admin/dashboard          requireAuth         public
-GET      /api/admin/users              requireAuth         public
-GET      /api/public/info              -                   @noauth
-GET      /api/profile                  -                   @secured
-GET      /search                       -                   public
-GET      /docs/*                       -                   public
+  Registered Routes:
+  ----------------------------------------------------------------------
+  METHOD    PATH                                    SUMMARY
+  ----------------------------------------------------------------------
+  GET       /hello
+  GET       /products
+  POST      /products
+  PUT       /products/{id}
+  ----------------------------------------------------------------------
+  Total: 4 route(s)
 ```
+
+It reads the files, so a route you register with `Router` in an imported file does not appear here. The running server knows every route. In debug mode (the scaffold's `.env` sets `TINA4_DEBUG=true`), `http://localhost:7148/__dev/api/routes` returns the full table it answers, `Router` routes included, with an `auth_required` flag on each.
 
 ---
 
 ## 11. Organizing Route Files
 
-Organize route files however you want. Tina4 loads every `.ts` file in `src/routes/` recursively. Two common patterns:
+Organize route files however you want. Tina4 loads the method-named files (`get.ts`, `post.ts`, and the rest) in `src/routes/` recursively, and you import any file that calls `Router` yourself. Two common patterns:
 
 ### Pattern 1: One File Per Resource
 
@@ -739,6 +742,18 @@ src/routes/
 ├── users.ts        # All user routes
 ├── orders.ts       # All order routes
 └── pages.ts        # HTML page routes
+```
+
+Each of these files calls `Router`, so `app.ts` imports each one before `startServer()`:
+
+```typescript
+import "./src/routes/products";
+import "./src/routes/users";
+import "./src/routes/orders";
+import "./src/routes/pages";
+import { startServer } from "tina4-nodejs";
+
+startServer();
 ```
 
 ### Pattern 2: File-Based Routing by Feature
@@ -764,7 +779,7 @@ src/routes/
     └── about/get.ts
 ```
 
-Both patterns work identically. Choose whichever keeps your project navigable.
+Both patterns produce the same routes. Pattern 2 needs no imports. Choose whichever keeps your project navigable.
 
 ---
 
@@ -774,7 +789,7 @@ Build a complete REST API for managing products. All data lives in a TypeScript 
 
 ### Requirements
 
-Create a file `src/routes/product-api.ts` with the following routes:
+Create a file `src/routes/product-api.ts` with the following routes, and import it in `app.ts` before `startServer()`:
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -892,7 +907,7 @@ Router.post("/api/products", async (req, res) => {
     products.push(product);
 
     return res.status(201).json(product);
-});
+}).noAuth();
 
 // Replace a product
 Router.put("/api/products/{id:int}", async (req, res) => {
@@ -913,7 +928,7 @@ Router.put("/api/products/{id:int}", async (req, res) => {
     };
 
     return res.json(products[index]);
-});
+}).noAuth();
 
 // Delete a product
 Router.delete("/api/products/{id:int}", async (req, res) => {
@@ -927,8 +942,19 @@ Router.delete("/api/products/{id:int}", async (req, res) => {
     products.splice(index, 1);
 
     return res.status(204).json(null);
-});
+}).noAuth();
 ```
+
+Then import it in `app.ts`:
+
+```typescript
+import "./src/routes/product-api";
+import { startServer } from "tina4-nodejs";
+
+startServer();
+```
+
+The write routes chain `.noAuth()` so the exercise's `curl` commands work without a token.
 
 **Expected output for the test commands:**
 

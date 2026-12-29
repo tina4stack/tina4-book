@@ -237,7 +237,7 @@ my-store/
 
 **Key directories:**
 
-- **`src/routes/`** -- Every `.ts` file here is auto-loaded at startup. Drop your route definitions here. Organize into subdirectories if you want. Tina4 also supports file-based routing: a file at `src/routes/api/users/get.ts` maps to `GET /api/users` with zero configuration.
+- **`src/routes/`** -- Tina4 discovers route files here at startup. A file named after an HTTP method becomes a route: `src/routes/api/users/get.ts` answers `GET /api/users` with zero configuration. Organize into subdirectories if you want. A file that registers routes with `Router` directly is not discovered. Import it in `app.ts` before `startServer()` ([Chapter 2](02-routing.md)).
 - **`src/orm/`** -- Every `.ts` file here is auto-loaded. ORM model classes live here.
 - **`src/templates/`** -- Frond (Tina4's built-in template engine -- see [Chapter 4: Templates](04-templates.md)) looks here when you call `res.html()` with a template.
 - **`src/public/`** -- Files served directly. `src/public/images/logo.png` becomes `/images/logo.png`.
