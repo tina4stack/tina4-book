@@ -525,7 +525,7 @@ Create `src/templates/emails/welcome.html`:
 
 ### Rendering and Sending
 
-Use `html_template` and `template_data` on the Messenger instance:
+Render the template with Frond, then send the HTML with `html: true`:
 
 ```ruby
 Tina4::Router.post("/api/register") do |request, response|
@@ -534,23 +534,23 @@ Tina4::Router.post("/api/register") do |request, response|
   # Create user (database logic)
   user_id = 42
 
-  mail = Tina4::Messenger.new
-  mail.to = body["email"]
-  mail.subject = "Welcome to My Store, #{body['name']}!"
-  mail.html_template = "emails/welcome.html"
-  mail.template_data = {
+  html = Tina4::Frond.new(template_dir: "src/templates").render("emails/welcome.html", {
     name: body["name"],
     email: body["email"],
     user_id: user_id,
     base_url: ENV["APP_URL"] || "http://localhost:7147",
     app_name: "My Store",
     promo_code: "WELCOME10"
-  }
-  mail.send
+  })
+
+  mail = Tina4::Messenger.new
+  mail.send(to: body["email"], subject: "Welcome to My Store, #{body['name']}!", body: html, html: true)
 
   response.json({ message: "Registration successful", user_id: user_id }, 201)
-end
+end.no_auth
 ```
+
+`Messenger` has no `to=`, `subject=` or template setters. Everything goes into the one `send` call. For a template held in a string rather than a file, `mail.send_template(to:, subject:, template:, data:)` renders and sends in one step.
 
 ```bash
 curl -X POST http://localhost:7147/api/register \
@@ -579,7 +579,7 @@ Tina4::Router.post("/api/register") do |request, response|
   body = request.body
   user_id = 42  # Simulated
 
-  Tina4::Queue.produce("send-email", {
+  Tina4::Queue.new(topic: "send-email").push({
     to: body["email"],
     subject: "Welcome to My Store, #{body['name']}!",
     template: "emails/welcome.html",
@@ -594,27 +594,41 @@ Tina4::Router.post("/api/register") do |request, response|
   })
 
   response.json({ message: "Registration successful", user_id: user_id }, 201)
-end
+end.no_auth
+```
 
-# The consumer sends the actual email
-Tina4::Queue.consume("send-email") do |job|
+The consumer lives in `src/services/`. Generate it:
+
+```bash
+tina4ruby generate queue send-email
+```
+
+That creates `src/services/send_email_consumer.rb` with a `publish_send_email` producer, a worker, and an empty `handle_send_email(payload)`. Fill in the handler so it sends ONE job's email:
+
+```ruby
+def handle_send_email(payload)
   mail = Tina4::Messenger.new
-  mail.to = job.payload["to"]
-  mail.subject = job.payload["subject"]
 
-  if job.payload["template"]
-    mail.html_template = job.payload["template"]
-    mail.template_data = job.payload["data"] || {}
+  if payload["template"]
+    html = Tina4::Frond.new(template_dir: "src/templates").render(payload["template"], payload["data"] || {})
+    result = mail.send(to: payload["to"], subject: payload["subject"], body: html, html: true)
   else
-    mail.body = job.payload["body"] || ""
+    result = mail.send(to: payload["to"], subject: payload["subject"], body: payload["body"] || "")
   end
 
-  mail.send
-  true
+  raise "Email not sent: #{result[:message]}" unless result[:success]
 end
 ```
 
-The route handler returns in under 50 milliseconds. The queue worker sends the email on its own timeline. If the SMTP server is down, retries happen automatically.
+A payload comes back from the queue with string keys, so read `payload["to"]`. Returning from the handler marks the job complete. Raising marks it failed, and the queue offers it again later until it runs out of retries. `mail.send` returns `{ success: false, ... }` rather than raising, which is why the handler checks `result[:success]`.
+
+Run the worker in its own terminal:
+
+```bash
+bundle exec tina4ruby queue work send-email
+```
+
+`tina4 queue work send-email` runs the same command for you. The route handler returns in milliseconds. The worker sends the email on its own timeline.
 
 ---
 
@@ -656,7 +670,7 @@ Create `src/routes/notifications.rb`:
 Tina4::Router.post("/api/notify/welcome") do |request, response|
   body = request.body
 
-  Tina4::Queue.produce("send-email", {
+  Tina4::Queue.new(topic: "send-email").push({
     to: body["email"],
     subject: "Welcome to My Store, #{body['name']}!",
     template: "emails/welcome.html",
@@ -669,7 +683,7 @@ end.no_auth
 Tina4::Router.post("/api/notify/order") do |request, response|
   body = request.body
 
-  Tina4::Queue.produce("send-email", {
+  Tina4::Queue.new(topic: "send-email").push({
     to: body["email"],
     subject: "Order Confirmation ##{body['order_id']}",
     template: "emails/order-confirmation.html",
@@ -682,7 +696,7 @@ end.no_auth
 Tina4::Router.post("/api/notify/reset") do |request, response|
   body = request.body
 
-  Tina4::Queue.produce("send-email", {
+  Tina4::Queue.new(topic: "send-email").push({
     to: body["email"],
     subject: "Password Reset Request",
     template: "emails/password-reset.html",

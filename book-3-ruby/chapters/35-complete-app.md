@@ -650,21 +650,24 @@ Any user creates, updates, or deletes a task. The task routes (Step 4) notify co
 
 Create the queue consumer for task assignment notifications:
 
-```ruby
-Tina4::Queue.consume("send-email") do |job|
-  mail = Tina4::Messenger.new
-  mail.to = job.payload["to"]
-  mail.subject = job.payload["subject"]
+```bash
+tina4ruby generate queue send-email
+```
 
-  if job.payload["template"]
-    mail.html_template = job.payload["template"]
-    mail.template_data = job.payload["data"] || {}
+Fill in `handle_send_email` in the generated `src/services/send_email_consumer.rb`:
+
+```ruby
+def handle_send_email(payload)
+  mail = Tina4::Messenger.new
+
+  if payload["template"]
+    html = Tina4::Frond.new(template_dir: "src/templates").render(payload["template"], payload["data"] || {})
+    result = mail.send(to: payload["to"], subject: payload["subject"], body: html, html: true)
   else
-    mail.body = job.payload["body"] || ""
+    result = mail.send(to: payload["to"], subject: payload["subject"], body: payload["body"] || "")
   end
 
-  mail.send
-  true
+  raise "Email not sent: #{result[:message]}" unless result[:success]
 end
 ```
 
@@ -695,7 +698,7 @@ Create `src/templates/emails/task-assigned.html`:
 Start the queue worker in a separate terminal:
 
 ```bash
-tina4 queue work
+bundle exec tina4ruby queue work send-email
 ```
 
 ---
@@ -1087,7 +1090,7 @@ TaskFlow is a solid foundation. Here are ideas for extending it.
 
 **Problem:** Task assignment emails are queued but never sent.
 
-**Fix:** Run `tina4 queue work` in a separate terminal or as a systemd service.
+**Fix:** Run `bundle exec tina4ruby queue work send-email` in a separate terminal or as a systemd service. Name the topic: with no topic the worker reads the `default` queue.
 
 ### 4. Token Expired During Long Sessions
 
