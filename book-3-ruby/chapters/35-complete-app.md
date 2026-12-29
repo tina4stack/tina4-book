@@ -250,18 +250,18 @@ Tina4::Router.post("/api/auth/login") do |request, response|
   db = Tina4.database
   user = db.fetch_one("SELECT * FROM users WHERE email = ?", [body["email"]])
 
-  if user.nil? || !Tina4::Auth.check_password(body["password"] || "", user["password_hash"])
+  if user.nil? || !Tina4::Auth.check_password(body["password"] || "", user[:password_hash])
     next response.json({ error: "Invalid email or password" }, 401)
   end
 
   token = Tina4::Auth.get_token({
-    user_id: user["id"], email: user["email"], name: user["name"], role: user["role"]
+    user_id: user[:id], email: user[:email], name: user[:name], role: user[:role]
   })
 
   response.json({
     message: "Login successful",
     token: token,
-    user: { id: user["id"], name: user["name"], email: user["email"], role: user["role"] }
+    user: { id: user[:id], name: user[:name], email: user[:email], role: user[:role] }
   })
 end
 
@@ -400,11 +400,11 @@ Tina4::Router.group("/api/tasks", middleware: [method(:auth_middleware)]) do
     if body["assigned_to"] && body["assigned_to"].to_i != user_id
       assignee = db.fetch_one("SELECT name, email FROM users WHERE id = ?", [body["assigned_to"]])
       if assignee
-        Tina4::Queue.produce("send-email", {
-          to: assignee["email"],
+        Tina4::Queue.new(topic: "send-email").push({
+          to: assignee[:email],
           subject: "New task assigned: #{body['title']}",
           template: "emails/task-assigned.html",
-          data: { task_title: body["title"], assignee_name: assignee["name"], assigner_name: request.user["name"] }
+          data: { task_title: body["title"], assignee_name: assignee[:name], assigner_name: request.user["name"] }
         })
       end
     end
@@ -433,8 +433,8 @@ Tina4::Router.group("/api/tasks", middleware: [method(:auth_middleware)]) do
     existing = db.fetch_one("SELECT * FROM tasks WHERE id = ?", [id])
     next response.json({ error: "Task not found" }, 404) if existing.nil?
 
-    completed_at = existing["completed_at"]
-    if body["status"] == "done" && existing["status"] != "done"
+    completed_at = existing[:completed_at]
+    if body["status"] == "done" && existing[:status] != "done"
       completed_at = Time.now.strftime("%Y-%m-%d %H:%M:%S")
     elsif body["status"] && body["status"] != "done"
       completed_at = nil
@@ -443,12 +443,12 @@ Tina4::Router.group("/api/tasks", middleware: [method(:auth_middleware)]) do
     db.execute(
       "UPDATE tasks SET title = ?, description = ?, status = ?, priority = ?, assigned_to = ?, due_date = ?, completed_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
       [
-        body["title"] || existing["title"],
-        body["description"] || existing["description"],
-        body["status"] || existing["status"],
-        body["priority"] || existing["priority"],
-        body.key?("assigned_to") ? body["assigned_to"] : existing["assigned_to"],
-        body["due_date"] || existing["due_date"],
+        body["title"] || existing[:title],
+        body["description"] || existing[:description],
+        body["status"] || existing[:status],
+        body["priority"] || existing[:priority],
+        body.key?("assigned_to") ? body["assigned_to"] : existing[:assigned_to],
+        body["due_date"] || existing[:due_date],
         completed_at,
         id
       ]
@@ -575,15 +575,15 @@ Tina4::Router.get("/api/dashboard/stats", middleware: [method(:auth_middleware)]
     )
 
     stats = {
-      total_tasks: total["count"],
-      todo: todo["count"],
-      in_progress: in_progress["count"],
-      done: done["count"],
-      overdue: overdue["count"],
+      total_tasks: total[:count],
+      todo: todo[:count],
+      in_progress: in_progress[:count],
+      done: done[:count],
+      overdue: overdue[:count],
       recent_tasks: recent
     }
 
-    Tina4.cache_set(cache_key, stats, 30)
+    Tina4.cache_set(cache_key, stats, ttl: 30)
   end
 
   response.json(stats)

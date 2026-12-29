@@ -220,24 +220,24 @@ Tina4::Router.post("/api/login") do |request, response|
   end
 
   # Check the password
-  unless Tina4::Auth.check_password(body["password"], user["password_hash"])
+  unless Tina4::Auth.check_password(body["password"], user[:password_hash])
     next response.json({ error: "Invalid email or password" }, 401)
   end
 
   # Generate a token
   token = Tina4::Auth.get_token({
-    user_id: user["id"],
-    email: user["email"],
-    name: user["name"]
+    user_id: user[:id],
+    email: user[:email],
+    name: user[:name]
   })
 
   response.json({
     message: "Login successful",
     token: token,
     user: {
-      id: user["id"],
-      name: user["name"],
-      email: user["email"]
+      id: user[:id],
+      name: user[:name],
+      email: user[:email]
     }
   })
 end
@@ -704,21 +704,21 @@ Tina4::Router.post("/api/login") do |request, response|
     [body["email"]]
   )
 
-  if user.nil? || !Tina4::Auth.check_password(body["password"], user["password_hash"])
+  if user.nil? || !Tina4::Auth.check_password(body["password"], user[:password_hash])
     next response.json({ error: "Invalid email or password" }, 401)
   end
 
   token = Tina4::Auth.get_token({
-    user_id: user["id"],
-    email: user["email"],
-    name: user["name"],
-    role: user["role"]
+    user_id: user[:id],
+    email: user[:email],
+    name: user[:name],
+    role: user[:role]
   })
 
   response.json({
     message: "Login successful",
     token: token,
-    user: { id: user["id"], name: user["name"], email: user["email"], role: user["role"] }
+    user: { id: user[:id], name: user[:name], email: user[:email], role: user[:role] }
   })
 end
 
@@ -758,7 +758,7 @@ Tina4::Router.put("/api/profile", middleware: [method(:auth_middleware)]) do |re
 
   db.execute(
     "UPDATE users SET name = ?, email = ? WHERE id = ?",
-    [body["name"] || current["name"], body["email"] || current["email"], user_id]
+    [body["name"] || current[:name], body["email"] || current[:email], user_id]
   )
 
   updated = db.fetch_one(
@@ -785,7 +785,7 @@ Tina4::Router.put("/api/profile/password", middleware: [method(:auth_middleware)
 
   user = db.fetch_one("SELECT password_hash FROM users WHERE id = ?", [user_id])
 
-  unless Tina4::Auth.check_password(body["current_password"], user["password_hash"])
+  unless Tina4::Auth.check_password(body["current_password"], user[:password_hash])
     next response.json({ error: "Current password is incorrect" }, 401)
   end
 

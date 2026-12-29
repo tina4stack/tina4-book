@@ -966,8 +966,8 @@ Tina4::Router.post("/api/login") do |request, response|
     next response.call({ error: "Email and password required" }, 400)
   end
 
-  # Look up user (replace with your database query)
-  user = db.fetch_one(
+  # Look up the user
+  user = Tina4.database.fetch_one(
     "SELECT id, email, password_hash, role FROM users WHERE email = ?",
     [email]
   )
@@ -977,13 +977,13 @@ Tina4::Router.post("/api/login") do |request, response|
   end
 
   # Verify password
-  unless Tina4::Auth.check_password(password, user["password_hash"])
+  unless Tina4::Auth.check_password(password, user[:password_hash])
     next response.call({ error: "Invalid credentials" }, 401)
   end
 
   # Generate token with user claims
   token = Tina4::Auth.get_token(
-    { sub: user["id"], email: user["email"], role: user["role"] }
+    { sub: user[:id], email: user[:email], role: user[:role] }
   )
 
   # New session id first: the id the browser had before signing in
@@ -991,12 +991,12 @@ Tina4::Router.post("/api/login") do |request, response|
   request.session.regenerate
 
   # Store user in session
-  request.session["user_id"] = user["id"]
-  request.session["email"] = user["email"]
-  request.session["role"] = user["role"]
+  request.session["user_id"] = user[:id]
+  request.session["email"] = user[:email]
+  request.session["role"] = user[:role]
   request.session.save
 
-  response.call({ token: token, user: { id: user["id"], email: user["email"] } })
+  response.call({ token: token, user: { id: user[:id], email: user[:email] } })
 end.no_auth
 ```
 

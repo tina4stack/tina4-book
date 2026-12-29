@@ -161,10 +161,10 @@ Tina4::ServiceRunner.register("daily_report") do
     if now.hour == 8 && now.min == 0
       Tina4::Log.info("Generating daily report")
 
-      db = Tina4::Container.resolve(:database)
-      rows = db.query("SELECT COUNT(*) as orders FROM orders WHERE DATE(created_at) = DATE('now')")
+      db = Tina4.database
+      row = db.fetch_one("SELECT COUNT(*) AS orders FROM orders WHERE DATE(created_at) = DATE('now')")
 
-      Tina4::Log.info("Daily report complete", orders_today: rows.first["orders"])
+      Tina4::Log.info("Daily report complete", orders_today: row[:orders])
 
       sleep 61  # Skip past the current minute to avoid re-running
     else

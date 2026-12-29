@@ -166,15 +166,17 @@ db = Tina4.database
 products = db.fetch("SELECT * FROM products WHERE price > 50")
 ```
 
-Each row is a hash with column names as keys:
+Each row is a hash with the column names as symbol keys:
 
 ```ruby
 # products looks like:
 [
-  { "id" => 1, "name" => "Keyboard", "price" => 79.99 },
-  { "id" => 4, "name" => "Standing Desk", "price" => 549.99 }
+  { id: 1, name: "Keyboard", price: 79.99 },
+  { id: 4, name: "Standing Desk", price: 549.99 }
 ]
 ```
+
+Read a column with its symbol: `row[:name]`. A string key such as `row["name"]` returns `nil`.
 
 ### DatabaseResult
 
@@ -185,8 +187,8 @@ Each row is a hash with column names as keys:
 ```ruby
 result = db.fetch("SELECT * FROM users WHERE active = ?", [1])
 
-result.records      # [{ "id" => 1, "name" => "Alice" }, { "id" => 2, "name" => "Bob" }]
-result.columns      # ["id", "name", "email", "active"]
+result.records      # [{ id: 1, name: "Alice" }, { id: 2, name: "Bob" }]
+result.columns      # [:id, :name, :email, :active]
 result.count        # total number of matching rows
 result.limit        # query limit (if set)
 result.offset       # query offset (if set)
@@ -198,7 +200,7 @@ A `DatabaseResult` is enumerable. Use it directly in loops:
 
 ```ruby
 result.each do |user|
-  puts user["name"]
+  puts user[:name]
 end
 ```
 
@@ -212,10 +214,11 @@ first_user = result[0]
 
 #### Countable
 
-`length` works on the result:
+`length` works on the result. It gives the same number as `count`, the total of matching rows, which can be more than the page you fetched. `records.length` is how many rows came back:
 
 ```ruby
-puts result.length  # number of records in this result set
+puts result.length          # total matching rows, same as result.count
+puts result.records.length  # rows in this result set (at most the limit)
 ```
 
 #### Conversion Methods
@@ -224,10 +227,10 @@ puts result.length  # number of records in this result set
 result.to_json       # JSON string of all records
 result.to_csv        # CSV string with column headers
 result.to_array      # plain array of hashes
-result.to_paginate   # { "records" => [...], "count" => 42, "limit" => 10, "offset" => 0 }
+result.to_paginate   # { records: [...], total: 42, page: 1, per_page: 10, total_pages: 5, limit: 10, offset: 0 }
 ```
 
-`to_paginate` is designed for building paginated API responses. It bundles the records with the total count, limit, and offset in a single hash.
+`to_paginate` is designed for building paginated API responses. It bundles the records with the total, the page numbers, the limit, and the offset in a single hash.
 
 #### Schema Metadata with column_info
 
@@ -236,9 +239,9 @@ result.to_paginate   # { "records" => [...], "count" => 42, "limit" => 10, "offs
 ```ruby
 info = result.column_info
 # [
-#     { "name" => "id", "type" => "INTEGER", "size" => nil, "decimals" => nil, "nullable" => false, "primary_key" => true },
-#     { "name" => "name", "type" => "TEXT", "size" => nil, "decimals" => nil, "nullable" => false, "primary_key" => false },
-#     { "name" => "email", "type" => "TEXT", "size" => 255, "decimals" => nil, "nullable" => true, "primary_key" => false },
+#     { name: "id", type: "INTEGER", size: nil, decimals: nil, nullable: true, primary_key: true },
+#     { name: "name", type: "TEXT", size: nil, decimals: nil, nullable: false, primary_key: false },
+#     { name: "email", type: "VARCHAR", size: 255, decimals: nil, nullable: true, primary_key: false },
 #     ...
 # ]
 ```
@@ -260,7 +263,7 @@ This is useful for building dynamic forms, generating documentation, or validati
 
 ```ruby
 product = db.fetch_one("SELECT * FROM products WHERE id = 1")
-# Returns: { "id" => 1, "name" => "Keyboard", "price" => 79.99 }
+# Returns: { id: 1, name: "Keyboard", price: 79.99 }
 ```
 
 If no row matches, `fetch_one` returns `nil`.
@@ -390,6 +393,8 @@ Tina4::Router.post("/api/orders") do |request, response|
   db = Tina4.database
   body = request.body
 
+  order_id = nil
+
   begin
     db.transaction do |tx|
       # Create the order
@@ -400,7 +405,7 @@ Tina4::Router.post("/api/orders") do |request, response|
 
       # Get the new order ID
       order = tx.fetch_one("SELECT last_insert_rowid() AS id")
-      order_id = order["id"]
+      order_id = order[:id]
 
       # Create order items
       body["items"].each do |item|
@@ -455,10 +460,10 @@ Returns an array of column definitions:
 
 ```ruby
 [
-  { "name" => "id", "type" => "INTEGER", "nullable" => false, "primary" => true },
-  { "name" => "name", "type" => "TEXT", "nullable" => false, "primary" => false },
-  { "name" => "price", "type" => "REAL", "nullable" => true, "primary" => false },
-  { "name" => "in_stock", "type" => "INTEGER", "nullable" => true, "primary" => false }
+  { name: "id", type: "INTEGER", nullable: true, default: nil, primary_key: true, primary_key_position: 1 },
+  { name: "name", type: "TEXT", nullable: false, default: nil, primary_key: false, primary_key_position: nil },
+  { name: "category", type: "TEXT", nullable: false, default: "'Uncategorized'", primary_key: false, primary_key_position: nil },
+  ...
 ]
 ```
 
@@ -943,9 +948,9 @@ Tina4::Router.put("/api/notes/{id:int}") do |request, response|
   db.execute(
     "UPDATE notes SET title = ?, content = ?, tag = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
     [
-      body["title"] || existing["title"],
-      body["content"] || existing["content"],
-      body["tag"] || existing["tag"],
+      body["title"] || existing[:title],
+      body["content"] || existing[:content],
+      body["tag"] || existing[:tag],
       id
     ]
   )
@@ -1214,7 +1219,7 @@ Files run in alphabetical order. Prefix with numbers to control sequence. Files 
 
 **Cause:** SQLite does not have a native boolean type. It stores booleans as integers.
 
-**Fix:** Cast in your Ruby code: `row["in_stock"] == 1` or use `!!row["in_stock"]` to convert to a boolean. Ruby treats `0` as truthy (unlike some other languages), so be explicit with comparisons.
+**Fix:** Compare in your Ruby code: `row[:in_stock] == 1` gives a boolean. Do not use `!!row[:in_stock]`: Ruby treats `0` as truthy (unlike some other languages), so `!!0` is `true`. Be explicit with comparisons.
 
 ### 6. Migration Already Applied
 

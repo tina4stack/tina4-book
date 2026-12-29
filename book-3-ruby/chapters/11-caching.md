@@ -32,7 +32,7 @@ Tina4::Router.get("/api/dashboard") do |request, response|
   # Same query, same request: served from the request-scoped cache
   user_count_again = db.fetch_one("SELECT COUNT(*) AS c FROM users")
 
-  response.json({ users: user_count["c"] })
+  response.json({ users: user_count[:c] })
 end
 ```
 
@@ -603,8 +603,8 @@ Tina4::Router.get("/api/catalog", middleware: ["ResponseCache:60"]) do |request,
   catalog = {
     products: products,
     page: page,
-    total: total["count"],
-    pages: (total["count"].to_f / limit).ceil,
+    total: total[:count],
+    pages: (total[:count].to_f / limit).ceil,
     generated_at: Time.now.utc.iso8601
   }
 

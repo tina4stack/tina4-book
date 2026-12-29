@@ -355,22 +355,22 @@ Tina4::Router.post("/login") do |request, response|
     [body["email"]]
   )
 
-  if user.nil? || !Tina4::Auth.check_password(body["password"], user["password_hash"])
+  if user.nil? || !Tina4::Auth.check_password(body["password"], user[:password_hash])
     next response.json({ error: "Invalid email or password" }, 401)
   end
 
   # A new session id before storing who signed in: the id the browser
   # had before sign-in must not open the signed-in session.
   request.session.regenerate
-  request.session.set("user_id", user["id"])
-  request.session.set("user_name", user["name"])
+  request.session.set("user_id", user[:id])
+  request.session.set("user_name", user[:name])
 
   if body["remember_me"]
     remember_token = SecureRandom.hex(32)
 
     db.execute(
       "UPDATE users SET remember_token = ? WHERE id = ?",
-      [Digest::SHA256.hexdigest(remember_token), user["id"]]
+      [Digest::SHA256.hexdigest(remember_token), user[:id]]
     )
 
     response.cookie("remember_me", remember_token, {
@@ -384,7 +384,7 @@ Tina4::Router.post("/login") do |request, response|
 
   response.json({
     message: "Login successful",
-    user: { id: user["id"], name: user["name"] }
+    user: { id: user[:id], name: user[:name] }
   })
 end
 ```
@@ -420,7 +420,7 @@ Tina4::Router.post("/login") do |request, response|
 
   request.session.regenerate
 
-  request.session.set("user_id", user["id"])
+  request.session.set("user_id", user[:id])
 
   response.redirect("/dashboard")
 end

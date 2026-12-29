@@ -413,8 +413,8 @@ whether the data came through the ORM or through raw SQL:
 Tina4::Router.get "/api/notes" do |request, response|
   page = Note.where("category = ?", ["work"], limit: 20, offset: 40)
   response.json(page.to_paginate)
-  # { "records" => [...20...], "total" => 250, "page" => 3, "per_page" => 20,
-  #   "total_pages" => 13, "limit" => 20, "offset" => 40 }
+  # { records: [...20...], total: 250, page: 3, per_page: 20,
+  #   total_pages: 13, limit: 20, offset: 40 }
 end
 ```
 
@@ -1314,10 +1314,10 @@ The ORM handles 90% of queries. The other 10% need custom SQL -- reports, aggreg
 
 ```ruby
 result = Tina4.database.fetch("SELECT * FROM users WHERE active = ?", [1])
-result.each { |row| puts row["name"] }
+result.each { |row| puts row[:name] }
 ```
 
-`fetch` returns an array of hashes. Column names are the keys. Combine raw SQL with ORM serialisation:
+`fetch` returns an array of hashes. Column names are the keys, as symbols: `row[:name]`. Combine raw SQL with ORM serialisation:
 
 ```ruby
 rows = Tina4.database.fetch(
@@ -1326,7 +1326,7 @@ rows = Tina4.database.fetch(
 )
 
 rows.each do |row|
-  puts "#{row["name"]}: #{row["post_count"]} posts"
+  puts "#{row[:name]}: #{row[:post_count]} posts"
 end
 ```
 
