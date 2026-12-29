@@ -251,6 +251,10 @@ const source = new EventSource(`/events?token=${token}`);
 On the server:
 
 ```python
+import asyncio
+from tina4_python import get
+from tina4_python.auth import Auth
+
 @get("/events")
 async def secure_events(request, response):
     token = request.query.get("token")
@@ -334,6 +338,7 @@ Stream AI responses token by token. This is how ChatGPT works:
 ```python
 import asyncio
 import json
+import os
 import urllib.request
 from tina4_python import get
 
@@ -426,6 +431,8 @@ async def import_csv(request, response):
 
 The browser shows a progress bar that fills as each row is processed. The user sees exactly where the import stands.
 
+This is a `POST` route, and Tina4 secures `POST` routes by default (Chapter 2). Send a bearer token in the `Authorization` header, or the request stops at `401 Unauthorized` before your handler runs.
+
 ---
 
 ## 7. Custom Content Types
@@ -438,6 +445,7 @@ SSE defaults to `text/event-stream`, but `response.stream()` accepts any content
 import asyncio
 import json
 from tina4_python import get
+from tina4_python.database import Database
 
 @get("/api/export")
 async def export_stream(request, response):
@@ -621,58 +629,76 @@ async def server_metrics_stream(request, response):
 
 @get("/dashboard")
 async def dashboard_page(request, response):
-    html = """
+    nonce = response.csp_nonce
+    html = f"""
     <!DOCTYPE html>
     <html>
-    <head><title>Live Dashboard</title></head>
-    <body style="font-family: system-ui; max-width: 600px; margin: 40px auto; padding: 0 20px;">
+    <head>
+        <title>Live Dashboard</title>
+        <style nonce="{nonce}">
+            body {{ font-family: system-ui; max-width: 600px; margin: 40px auto; padding: 0 20px; }}
+            #status {{ color: #888; }}
+            #status.up {{ color: #22c55e; }}
+            #status.down {{ color: #ef4444; }}
+            .cards {{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px; }}
+            .card {{ background: #f5f5f5; padding: 20px; border-radius: 8px; }}
+            .label {{ color: #888; font-size: 14px; }}
+            .value {{ font-size: 32px; font-weight: 700; }}
+            .value.small {{ font-size: 16px; font-weight: 500; }}
+        </style>
+    </head>
+    <body>
         <h1>Server Metrics</h1>
-        <p id="status" style="color: #888;">Connecting...</p>
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px;">
-            <div style="background: #f5f5f5; padding: 20px; border-radius: 8px;">
-                <div style="color: #888; font-size: 14px;">CPU</div>
-                <div id="cpu" style="font-size: 32px; font-weight: 700;">--</div>
+        <p id="status">Connecting...</p>
+        <div class="cards">
+            <div class="card">
+                <div class="label">CPU</div>
+                <div id="cpu" class="value">--</div>
             </div>
-            <div style="background: #f5f5f5; padding: 20px; border-radius: 8px;">
-                <div style="color: #888; font-size: 14px;">Memory</div>
-                <div id="memory" style="font-size: 32px; font-weight: 700;">--</div>
+            <div class="card">
+                <div class="label">Memory</div>
+                <div id="memory" class="value">--</div>
             </div>
-            <div style="background: #f5f5f5; padding: 20px; border-radius: 8px;">
-                <div style="color: #888; font-size: 14px;">Requests/min</div>
-                <div id="requests" style="font-size: 32px; font-weight: 700;">--</div>
+            <div class="card">
+                <div class="label">Requests/min</div>
+                <div id="requests" class="value">--</div>
             </div>
-            <div style="background: #f5f5f5; padding: 20px; border-radius: 8px;">
-                <div style="color: #888; font-size: 14px;">Last Update</div>
-                <div id="time" style="font-size: 16px; font-weight: 500;">--</div>
+            <div class="card">
+                <div class="label">Last Update</div>
+                <div id="time" class="value small">--</div>
             </div>
         </div>
-        <script>
+        <script nonce="{nonce}">
             const source = new EventSource("/events/server-metrics");
             const status = document.getElementById("status");
 
-            source.onopen = function () {
+            source.onopen = function () {{
                 status.textContent = "Connected";
-                status.style.color = "#22c55e";
-            };
+                status.className = "up";
+            }};
 
-            source.onmessage = function (event) {
+            source.onmessage = function (event) {{
                 const data = JSON.parse(event.data);
                 document.getElementById("cpu").textContent = data.cpu + "%";
                 document.getElementById("memory").textContent = data.memory + "%";
                 document.getElementById("requests").textContent = data.requests.toLocaleString();
                 document.getElementById("time").textContent = new Date(data.timestamp).toLocaleTimeString();
-            };
+            }};
 
-            source.onerror = function () {
+            source.onerror = function () {{
                 status.textContent = "Reconnecting...";
-                status.style.color = "#ef4444";
-            };
+                status.className = "down";
+            }};
         </script>
     </body>
     </html>
     """
-    return response(html)
+    return response.html(html)
 ```
+
+Note the `nonce` on the `<style>` and `<script>` tags. Tina4 sends a Content Security Policy (CSP) header on every response, and by default it only lets inline styles and scripts run when they carry that response's nonce. `response.csp_nonce` gives you the value. Leave it out and the browser blocks the script, so the cards sit on `--` forever. The same policy blocks `style="..."` attributes, which is why the styling lives in the `<style>` block as classes. The page is an f-string so the nonce drops in, which is why every CSS and JavaScript brace is doubled: `{{` comes out as `{`.
+
+The page goes out through `response.html()`. A plain string passed to `response(html)` is sent as `text/plain`, and the browser shows you the source instead of the dashboard.
 
 Open `http://localhost:7146/dashboard`. The numbers update every three seconds. Stop the server. The status turns red: "Reconnecting..." Start it again. The status turns green. The numbers resume.
 
