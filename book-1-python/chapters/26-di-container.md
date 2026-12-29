@@ -3,17 +3,22 @@
 ## 1. Stop Constructing Dependencies Inside Your Code
 
 ```python
+import os
+from tina4_python.core.router import post
+from tina4_python.database import Database
+from tina4_python.messenger import Messenger
+from tina4_python.api import Api
+
 @post("/api/orders")
 async def create_order(request, response):
-    db = Database.get_connection()      # tight coupling
-    mailer = Messenger()                # constructed inline
-    payments = PaymentGateway(          # hardcoded config
-        api_key=os.environ["PAYMENT_KEY"]
-    )
+    db = Database(os.environ["TINA4_DATABASE_URL"])    # opened inside the route
+    mailer = Messenger()                                # configured inline
+    payments = Api("https://api.stripe.com",            # provider hardcoded
+                   bearer_token=os.environ["STRIPE_SECRET_KEY"])
     ...
 ```
 
-Every route constructs its own dependencies. Testing requires monkey-patching or mocking at the module level. Swapping the payment gateway means touching every route that uses it.
+Every route constructs its own dependencies. A test cannot hand this route a throwaway database or the payment provider's sandbox without changing the environment for the whole process. Swapping the payment provider means touching every route that uses it.
 
 A DI container moves construction out of the route. You register services once, at startup. Routes ask the container for what they need by name.
 
@@ -37,20 +42,21 @@ A transient service creates a new instance every time `get()` is called:
 
 ```python
 from tina4_python.container import Container
+from tina4_python.messenger import Messenger
 
 container = Container()
 
 # Register a factory function
-container.register("logger", lambda: Logger(level="INFO"))
+container.register("mailer", lambda: Messenger())
 
 # Each call creates a fresh instance
-logger1 = container.get("logger")
-logger2 = container.get("logger")
+mailer1 = container.get("mailer")
+mailer2 = container.get("mailer")
 
-assert logger1 is not logger2  # Different objects
+assert mailer1 is not mailer2  # Different objects
 ```
 
-Use transient registration for services that must not share state: request-scoped objects, disposable HTTP clients, or mock implementations in tests.
+Use transient registration for services that must not share state: request-scoped objects and disposable clients.
 
 ---
 
@@ -66,14 +72,15 @@ from tina4_python.api import Api
 container = Container()
 
 # Register a singleton factory
-container.singleton("payment_gateway", lambda: Api(
-    bearer_token=os.environ["PAYMENT_API_KEY"],
+container.singleton("payments", lambda: Api(
+    "https://api.stripe.com",
+    bearer_token=os.environ["STRIPE_SECRET_KEY"],
     timeout=15
 ))
 
 # Both calls return the exact same object
-gw1 = container.get("payment_gateway")
-gw2 = container.get("payment_gateway")
+gw1 = container.get("payments")
+gw2 = container.get("payments")
 
 assert gw1 is gw2  # Same object
 ```
@@ -86,36 +93,38 @@ Use singleton registration for: database connections, HTTP clients, configuratio
 
 ```python
 # Retrieve a service
-service = container.get("payment_gateway")
+payments = container.get("payments")
 
 # Check before retrieving
-if container.has("email_service"):
-    mailer = container.get("email_service")
-    mailer.send(...)
+if container.has("mailer"):
+    mailer = container.get("mailer")
 ```
 
 `get()` raises `KeyError` if the service is not registered. `has()` lets you check first, or use it to provide a default:
 
 ```python
-mailer = container.get("email_service") if container.has("email_service") else None
+mailer = container.get("mailer") if container.has("mailer") else None
 ```
 
 ---
 
 ## 6. reset()
 
-Clear the singleton cache without removing registrations. Useful in tests to force fresh construction:
+Clear the singleton cache without removing registrations. The next `get()` builds a fresh instance:
 
 ```python
-container.singleton("db", lambda: Database.connect())
+from tina4_python.database import Database
 
-# In tests: reset between test cases so each gets a clean DB
+container.singleton("db", lambda: Database("sqlite::memory:"))
+first = container.get("db")
+
 container.reset()
 
-db = container.get("db")  # New connection created
+assert container.has("db")         # still registered
+assert container.get("db") is not first  # a new connection
 ```
 
-`reset()` clears all cached singletons. Transient registrations are unaffected (they never cache). Call `reset()` in test teardown to prevent state from leaking between tests.
+`reset()` clears all cached singletons. Transient registrations are unaffected (they never cache). `reset_all()` clears the registrations too.
 
 ---
 
@@ -127,170 +136,185 @@ Define your container in one place:
 # src/services.py
 import os
 from tina4_python.container import Container
+from tina4_python.database import Database
+from tina4_python.messenger import Messenger
 from tina4_python.api import Api
 
 container = Container()
 
 # Database connection (singleton -- one connection reused)
-container.singleton("db", lambda: Database.get_connection())
+container.singleton("db", lambda: Database(os.environ["TINA4_DATABASE_URL"]))
 
-# Payment gateway (singleton -- one client, shared config)
+# Payment provider (singleton -- one client, shared config)
 container.singleton("payments", lambda: Api(
-    bearer_token=os.environ["PAYMENT_API_KEY"],
+    os.environ.get("PAYMENTS_URL", "https://api.stripe.com"),
+    bearer_token=os.environ.get("STRIPE_SECRET_KEY", ""),
     timeout=15
 ))
 
-# Email service (singleton)
-container.singleton("mailer", lambda: Api(
-    bearer_token=os.environ["SENDGRID_API_KEY"]
-))
-
-# Request logger (transient -- new instance per use)
-container.register("request_logger", lambda: RequestLogger(
-    level=os.environ.get("LOG_LEVEL", "INFO")
-))
+# Email (singleton -- configured from TINA4_MAIL_* in .env)
+container.singleton("mailer", lambda: Messenger())
 ```
 
-Import `container` wherever you need it:
+The factories are lambdas, so nothing connects until a route first asks for the service.
+
+---
+
+## 8. Using the Container in a Route
 
 ```python
 # src/routes/orders.py
-from src.services import container
-
-@post("/api/orders")
-async def create_order(request, response):
-    payments = container.get("payments")
-    mailer = container.get("mailer")
-    ...
-```
-
----
-
-## 8. Testing with the Container
-
-Swap implementations for tests without changing any route code:
-
-```python
-# tests/test_orders.py
-import pytest
-from src.services import container
-
-class MockPaymentGateway:
-    def post(self, url, body):
-        return {
-            "http_code": 200,
-            "body": {"charge_id": "ch_test_001", "status": "succeeded"},
-            "headers": {},
-            "error": None
-        }
-
-class MockMailer:
-    def __init__(self):
-        self.sent = []
-
-    def post(self, url, body):
-        self.sent.append(body)
-        return {"http_code": 200, "body": {"id": "msg_001"}, "headers": {}, "error": None}
-
-
-@pytest.fixture(autouse=True)
-def reset_container():
-    # Clear singleton cache before each test
-    container.reset()
-    yield
-    container.reset()
-
-
-def test_create_order_success(client):
-    mock_mailer = MockMailer()
-
-    # Override with test doubles
-    container.singleton("payments", lambda: MockPaymentGateway())
-    container.singleton("mailer", lambda: mock_mailer)
-
-    resp = client.post("/api/orders", json={
-        "customer_id": 1,
-        "items": [{"product_id": "KB-001", "quantity": 1, "price": 79.99}],
-        "email": "alice@example.com"
-    })
-
-    assert resp.status_code == 201
-    assert resp.json()["order_id"] is not None
-    assert len(mock_mailer.sent) == 1  # Confirmation email was sent
-```
-
-The route code never changes. The container is the only seam.
-
----
-
-## 9. Full Example: Order Route with DI
-
-```python
-# src/routes/orders_di.py
 from tina4_python.core.router import post
 from tina4_python.debug import Log
 from src.services import container
 
 
-@post("/api/di/orders")
-async def create_order_di(request, response):
+@post("/api/orders")
+async def create_order(request, response):
     body = request.body
 
-    if not body.get("customer_id") or not body.get("items"):
-        return response({"error": "customer_id and items are required"}, 400)
+    if not body.get("email") or not body.get("items"):
+        return response({"error": "email and items are required"}, 400)
 
+    db = container.get("db")
     payments = container.get("payments")
     mailer = container.get("mailer")
 
     total = round(sum(item.get("price", 0) * item.get("quantity", 1) for item in body["items"]), 2)
 
     # Charge payment
-    charge_result = payments.post("https://api.payment-provider.com/v1/charges", {
+    charge = payments.post("/v1/payment_intents", {
         "amount": int(total * 100),
         "currency": "usd"
     })
 
-    if charge_result["error"] or charge_result["http_code"] not in (200, 201):
-        Log.error("Payment failed", customer_id=body["customer_id"], total=total)
+    if charge["error"] or charge["http_code"] not in (200, 201):
+        Log.error("Payment failed", email=body["email"], total=total)
         return response({"error": "Payment failed"}, 402)
 
-    charge_id = charge_result["body"]["charge_id"]
-    order_id = f"ORD-{body['customer_id']}-{charge_id}"
+    db.execute(
+        "INSERT INTO orders (email, total, payment_intent) VALUES (?, ?, ?)",
+        [body["email"], total, charge["body"]["id"]]
+    )
+    order_id = db.get_last_id()
 
     # Send confirmation
-    mailer.post("https://api.sendgrid.com/v3/mail/send", {
-        "to": body.get("email"),
-        "subject": f"Order Confirmation {order_id}",
-        "body": f"Your order of ${total} has been confirmed."
-    })
+    mailer.send(body["email"], "Order Confirmation",
+                f"Your order #{order_id} of ${total} has been placed.")
 
     Log.info("Order created", order_id=order_id, total=total)
 
-    return response({
-        "order_id": order_id,
-        "total": total,
-        "charge_id": charge_id
-    }, 201)
+    return response({"order_id": order_id, "total": total}, 201)
 ```
+
+`payments.post` returns a dict: `http_code`, `body` (the parsed JSON), `headers` and `error`.
+
+---
+
+## 9. Testing with the Container
+
+A test needs the same services as production, but cheap ones it can throw away. Because the route asks the container, a test swaps a registration for a real alternative and the route never notices:
+
+| Service | Production | Test |
+|---------|------------|------|
+| `db` | Your app database | An in-memory SQLite database, new for every test |
+| `mailer` | Your mail provider | A mail server on your machine, such as GreenMail |
+| `payments` | `https://api.stripe.com` | The provider's sandbox |
+
+Nothing here is a fake. The in-memory database runs real SQL. The local mail server receives real email. The sandbox answers real HTTP requests.
+
+Stripe's test mode is a sandbox. So is a small Tina4 app on your machine that answers the one call your code makes. Create one with `tina4 init python payments-sandbox` and give it this route:
+
+```python
+# payments-sandbox/src/routes/payment_intents.py
+import time
+from tina4_python.core.router import post, noauth
+
+@noauth()
+@post("/v1/payment_intents")
+async def payment_intents(request, response):
+    return response({"id": f"pi_test_{int(time.time())}", "amount": request.body.get("amount"), "status": "succeeded"})
+```
+
+Start it with `tina4 serve --port 7200`. Then the test registers the real services:
+
+```python
+# tests/test_orders.py
+import os
+import time
+
+import pytest
+
+import app  # noqa: F401  -- builds the app and loads src/routes, as the server does
+from tina4_python.api import Api
+from tina4_python.auth import get_token
+from tina4_python.database import Database
+from tina4_python.messenger import Messenger
+from tina4_python.test_client import TestClient
+from src.services import container
+
+SANDBOX = os.environ.get("PAYMENTS_SANDBOX", "127.0.0.1:7200")
+SMTP_HOST = "127.0.0.1"
+
+
+@pytest.fixture(autouse=True)
+def services():
+    db = Database("sqlite::memory:")
+    db.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, total REAL, payment_intent TEXT)")
+    container.singleton("db", lambda: db)
+    container.singleton("mailer", lambda: Messenger(host=SMTP_HOST, port=4025, encryption="none",
+                                                    from_address="shop@example.test"))
+    container.singleton("payments", lambda: Api(f"http://{SANDBOX}", allow_hosts=[SANDBOX]))
+    yield
+    container.reset()
+
+
+def test_order_is_charged_saved_and_confirmed():
+    email = f"buyer-{int(time.time())}@example.test"
+    client = TestClient()
+    resp = client.post("/api/orders", json={
+        "email": email,
+        "items": [{"product_id": "KB-001", "quantity": 1, "price": 79.99}]
+    }, headers={"Authorization": f"Bearer {get_token({'user_id': 1})}"})
+
+    assert resp.status == 201
+
+    order = container.get("db").fetch_one("SELECT * FROM orders WHERE id = ?", [resp.json()["order_id"]])
+    assert order["email"] == email
+    assert order["payment_intent"].startswith("pi_test_")
+
+    inbox = Messenger(imap_host=SMTP_HOST, imap_port=4143, imap_encryption="none",
+                      imap_username=email, imap_password=email).inbox()
+    assert [message["subject"] for message in inbox] == ["Order Confirmation"]
+```
+
+Run it with `pytest tests/test_orders.py`, with the sandbox and the mail server running. Each registration points at something real and local:
+
+- `sqlite::memory:` is a full SQLite database that lives only as long as the connection. Every test gets an empty one, so tests cannot see each other's rows.
+- GreenMail accepts mail for any address and opens a mailbox for it, with the address as both login and password. The test reads that mailbox over IMAP to prove the email went out.
+- `Api` refuses private addresses such as `127.0.0.1` by default, a guard against server-side request forgery. `allow_hosts` opens exactly the sandbox's host and port, so the guard stays on for everything else.
+
+The route code never changes. The container is the only seam.
 
 ---
 
 ## 10. Exercise: Configurable Notification Service
 
-Build a notification service that can switch between email and SMS providers via the container.
+Build a notification service that can switch between email and a webhook via the container.
 
 ### Requirements
 
-1. Define two notifier classes: `EmailNotifier` and `SmsNotifier`, each with a `send(to, message)` method
+1. Define two notifier classes: `EmailNotifier` (sends with `Messenger`) and `WebhookNotifier` (posts to a URL with `Api`), each with a `send(to, message)` method
 2. Register the active notifier as `"notifier"` in the container (controlled by a `NOTIFIER` env var)
 3. Create `POST /api/notify` that retrieves `"notifier"` from the container and sends a message
-4. Write a test that registers a mock notifier and verifies messages are sent
+4. Write a test that registers the email notifier on a local mail server and checks the message arrived
 
 ### Test with:
 
 ```bash
-# Set NOTIFIER=email or NOTIFIER=sms in .env
+# Set NOTIFIER=email or NOTIFIER=webhook in .env
 curl -X POST http://localhost:7146/api/notify \
+  -H "Authorization: Bearer <token>" \
   -H "Content-Type: application/json" \
   -d '{"to": "alice@example.com", "message": "Your order has shipped!"}'
 ```
@@ -302,22 +326,32 @@ curl -X POST http://localhost:7146/api/notify \
 ```python
 # src/notifiers.py
 import os
+from tina4_python.api import Api
+from tina4_python.messenger import Messenger
+
 
 class EmailNotifier:
-    def send(self, to, message):
-        print(f"[EMAIL] To: {to} | Message: {message}")
-        return {"channel": "email", "to": to}
+    def __init__(self, messenger):
+        self.messenger = messenger
 
-class SmsNotifier:
     def send(self, to, message):
-        print(f"[SMS] To: {to} | Message: {message}")
-        return {"channel": "sms", "to": to}
+        result = self.messenger.send(to, "Notification", message)
+        return {"channel": "email", "to": to, "delivered": result["success"]}
+
+
+class WebhookNotifier:
+    def __init__(self, api):
+        self.api = api
+
+    def send(self, to, message):
+        result = self.api.post("", {"to": to, "text": message})
+        return {"channel": "webhook", "to": to, "delivered": result["error"] is None}
+
 
 def make_notifier():
-    channel = os.environ.get("NOTIFIER", "email")
-    if channel == "sms":
-        return SmsNotifier()
-    return EmailNotifier()
+    if os.environ.get("NOTIFIER", "email") == "webhook":
+        return WebhookNotifier(Api(os.environ["NOTIFY_WEBHOOK_URL"]))
+    return EmailNotifier(Messenger())
 ```
 
 ```python
@@ -346,24 +380,29 @@ async def notify(request, response):
 
 ```python
 # tests/test_notify.py
+import time
+
+import app  # noqa: F401
+from tina4_python.auth import get_token
+from tina4_python.messenger import Messenger
+from tina4_python.test_client import TestClient
+from src.notifiers import EmailNotifier
 from src.services import container
 
-class MockNotifier:
-    def __init__(self):
-        self.messages = []
-    def send(self, to, message):
-        self.messages.append({"to": to, "message": message})
-        return {"channel": "mock", "to": to}
 
-def test_notify_sends_message(client):
-    mock = MockNotifier()
-    container.reset()
-    container.singleton("notifier", lambda: mock)
+def test_notify_sends_message():
+    to = f"bob-{int(time.time())}@example.test"
+    container.singleton("notifier", lambda: EmailNotifier(
+        Messenger(host="127.0.0.1", port=4025, encryption="none", from_address="shop@example.test")))
 
-    resp = client.post("/api/notify", json={"to": "bob@example.com", "message": "Hello!"})
+    resp = TestClient().post("/api/notify", json={"to": to, "message": "Hello!"},
+                             headers={"Authorization": f"Bearer {get_token({'user_id': 1})}"})
 
-    assert resp.status_code == 200
-    assert mock.messages[0]["to"] == "bob@example.com"
+    assert resp.status == 200
+    assert resp.json()["delivered"] is True
+    inbox = Messenger(imap_host="127.0.0.1", imap_port=4143, imap_encryption="none",
+                      imap_username=to, imap_password=to).inbox()
+    assert inbox[0]["subject"] == "Notification"
     container.reset()
 ```
 
@@ -381,16 +420,18 @@ def test_notify_sends_message(client):
 
 **Problem:** After `container.reset()`, calling `container.has("payments")` still returns `True` but the next `get()` creates a new instance.
 
-**Fix:** This is correct behaviour. `reset()` only clears the cache. The factory function is still registered and will run again on the next `get()`. Use `reset()` deliberately in test teardown.
+**Fix:** This is correct behaviour. `reset()` only clears the cache. The factory function is still registered and will run again on the next `get()`. Call `reset_all()` to remove the registrations as well.
 
-### 3. Circular dependencies
+### 3. A factory must not call container.get()
 
-**Problem:** Service A's factory calls `container.get("B")` and B's factory calls `container.get("A")`. Both hang or raise a recursion error.
+**Problem:** A factory such as `lambda: OrderService(container.get("db"))` never returns. The request hangs.
 
-**Fix:** Restructure so that dependencies are one-directional. Extract shared logic into a third service that neither A nor B depends back upon.
+**Cause:** `get()` holds the container's lock while the factory runs, and the lock is not re-entrant. A `get()` inside a factory waits for that same lock forever. A cycle between two services hangs the same way.
+
+**Fix:** Build what a service needs inside its own factory, or have the service get its dependencies from the container when it uses them, not while it is being built.
 
 ### 4. Importing container before .env is loaded
 
-**Problem:** `container.singleton("payments", lambda: Api(bearer_token=os.environ["PAYMENT_KEY"]))` raises `KeyError` because `.env` has not been loaded yet.
+**Problem:** `container.singleton("payments", lambda: Api(bearer_token=os.environ["STRIPE_SECRET_KEY"]))` is safe, but `key = os.environ["STRIPE_SECRET_KEY"]` at the top of `src/services.py` raises `KeyError` if the module is imported before `.env` is loaded.
 
-**Fix:** Tina4 loads `.env` before importing route files. If you initialise the container in a module that is imported before startup, use a lambda (lazy factory) so `os.environ` is not accessed until `get()` is called.
+**Fix:** Read the environment inside the lambda (a lazy factory), so `os.environ` is not touched until `get()` is called.
