@@ -326,17 +326,19 @@ Use `connection.close()` to close the connection from the server side:
 ```typescript
 Router.websocket("/ws/secure", (connection, event, data) => {
     if (event === "open") {
-        const token = connection.params.token;
-        if (!token || !validToken(token)) {
-            connection.sendJson({ error: "Unauthorized" });
+        // The token was checked on the upgrade; connection.auth is its payload
+        if (connection.auth?.role !== "admin") {
+            connection.sendJson({ error: "Admins only" });
             connection.close();
             return;
         }
 
-        connection.sendJson({ type: "welcome" });
+        connection.sendJson({ type: "welcome", user_id: connection.auth.user_id });
     }
-});
+}, { secured: true });
 ```
+
+`{ secured: true }` makes Tina4 check the token on the upgrade, before your handler runs. The client sends it as an `Authorization: Bearer` header, as the `bearer` subprotocol (`new WebSocket(url, ["bearer", token])` in a browser), or as `?token=` on the URL. A missing or invalid token gets `401 Unauthorized` and the connection never opens. When it does open, `connection.auth` holds the token's verified payload. Don't read the token from `connection.params`: that only holds the `{name}` parts of the route path.
 
 ### Connection Methods Summary
 
@@ -349,6 +351,7 @@ Router.websocket("/ws/secure", (connection, event, data) => {
 | `connection.close()` | Close this connection from the server side |
 | `connection.id` | Unique identifier for this connection |
 | `connection.params` | Path parameters extracted from the URL |
+| `connection.auth` | The verified token payload on a secured route, `null` on a public one |
 | `connection.connectionCount()` | Number of active connections on this path |
 
 ---
