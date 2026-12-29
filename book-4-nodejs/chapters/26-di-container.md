@@ -4,9 +4,9 @@
 
 Your database connection, email client, cache client, payment gateway, and logger are needed in dozens of places. You could import them all directly. You could pass them as function parameters. Both approaches make testing hard and create tight coupling.
 
-Dependency injection (DI) separates what you need from how you get it. A container holds instances. You register once. You resolve anywhere. Tests swap implementations without touching production code.
+Dependency injection (DI) separates what you need from how you get it. A container holds instances. You register once. You resolve anywhere. A test registers real services that are cheap to run, such as an in-memory database, without touching production code.
 
-Tina4's `Container` class is a lightweight DI container. Register classes or factories. Resolve by name. Singleton or transient. No reflection magic, no decorators required unless you want them.
+Tina4's `Container` class is a lightweight DI container. Register factories. Resolve by name. Singleton or transient. No reflection magic, no decorators.
 
 ---
 
@@ -22,30 +22,22 @@ import { Container } from "tina4-nodejs";
 
 ## 3. Registering a Service
 
-`register()` stores a factory function or class constructor under a name:
+`register()` stores a factory function under a name:
 
 ```typescript
-import { Container } from "tina4-nodejs";
+import { Container, Messenger } from "tina4-nodejs";
 
 const container = new Container();
 
 // Register a factory function
-container.register("logger", () => ({
-    info: (msg: string) => console.log(`[INFO] ${msg}`),
-    error: (msg: string) => console.error(`[ERROR] ${msg}`)
-}));
+container.register("mailer", () => new Messenger());
 
-// Register a class constructor
-class EmailService {
-    send(to: string, subject: string, body: string) {
-        console.log(`Sending "${subject}" to ${to}`);
-    }
-}
-
-container.register("email", () => new EmailService());
+const mailer1 = container.get("mailer");
+const mailer2 = container.get("mailer");
+console.log(mailer1 === mailer2);  // false
 ```
 
-Every call to `container.get("email")` invokes the factory and returns a new instance by default.
+Every call to `container.get("mailer")` invokes the factory and returns a new instance. The factory takes no arguments.
 
 ---
 
@@ -70,6 +62,8 @@ const db2 = await container.get("db");
 console.log(db1 === db2);  // true
 ```
 
+`Database.getConnection()` returns a promise, so the singleton caches that promise and every `get("db")` is awaited. With no argument it connects to `TINA4_DATABASE_URL`.
+
 Use `singleton` for: database connections, cache clients, API clients, configuration objects. Use `register` (transient) for: request-scoped services, services with per-call state.
 
 ---
@@ -77,14 +71,15 @@ Use `singleton` for: database connections, cache clients, API clients, configura
 ## 5. Resolving Services with get()
 
 ```typescript
-const logger = container.get<Logger>("logger");
-logger.info("Application started");
+import { Messenger } from "tina4-nodejs";
 
-const email = container.get<EmailService>("email");
-email.send("alice@example.com", "Welcome!", "Thanks for signing up.");
+container.register("mailer", () => new Messenger());
+
+const mailer = container.get<Messenger>("mailer");
+await mailer.send("alice@example.com", "Welcome!", "Thanks for signing up.");
 ```
 
-Provide a type parameter for TypeScript type safety. The container returns `unknown` without one; with a type parameter it returns the typed instance.
+Provide a type parameter for TypeScript type safety. The container returns `unknown` without one; with a type parameter it returns the typed instance. Getting a name that was never registered throws `service not registered: <name>`.
 
 ---
 
@@ -108,39 +103,39 @@ if (container.has("payment")) {
 Remove all registrations, useful in tests:
 
 ```typescript
-// Remove a specific registration
-container.unregister("email");
-
-// Clear everything
 container.reset();
 ```
 
-After `reset()`, any call to `get()` throws until services are re-registered.
+After `reset()`, any call to `get()` throws until services are re-registered. To replace one service, register it again: `register()` and `singleton()` overwrite an existing name and drop its cached instance.
 
 ---
 
 ## 8. Services That Depend on Other Services
 
-Factories receive the container as an argument, enabling nested resolution:
+A factory can get other services from the container it is registered in:
 
 ```typescript
-import { Container } from "tina4-nodejs";
+import { Container, Messenger } from "tina4-nodejs";
+
+class NotificationService {
+    constructor(private mailer: Messenger, private from: string) {}
+
+    async notify(to: string, message: string) {
+        return this.mailer.send(to, `Message from ${this.from}`, message);
+    }
+}
 
 const container = new Container();
 
 container.singleton("config", () => ({
-    smtpHost: process.env.TINA4_MAIL_HOST ?? "localhost",
-    smtpPort: parseInt(process.env.TINA4_MAIL_PORT ?? "587")
+    appName: process.env.APP_NAME ?? "My Store"
 }));
 
-container.singleton("mailer", (c) => {
-    const config = c.get<{ smtpHost: string; smtpPort: number }>("config");
-    return new SMTPMailer(config.smtpHost, config.smtpPort);
-});
+container.singleton("mailer", () => new Messenger());
 
-container.singleton("notifier", (c) => {
-    const mailer = c.get<SMTPMailer>("mailer");
-    return new NotificationService(mailer);
+container.singleton("notifier", () => {
+    const config = container.get<{ appName: string }>("config");
+    return new NotificationService(container.get<Messenger>("mailer"), config.appName);
 });
 
 // All dependencies resolved automatically
@@ -156,70 +151,148 @@ Expose a single container instance from a module so it can be imported anywhere:
 `src/container.ts`:
 
 ```typescript
-import { Container } from "tina4-nodejs";
+import { Container, Messenger, Api } from "tina4-nodejs";
 import { Database } from "tina4-nodejs/orm";
-import { Messenger } from "tina4-nodejs";
-import { Log } from "tina4-nodejs";
+
+export class OrderService {
+    constructor(private db: Promise<Database>, private payments: Api, private mailer: Messenger) {}
+
+    async place(email: string, total: number) {
+        const charge = await this.payments.post("/v1/payment_intents", { amount: Math.round(total * 100), currency: "usd" });
+        if (charge.error || (charge.http_code !== 200 && charge.http_code !== 201)) {
+            throw new Error("Payment failed");
+        }
+
+        const db = await this.db;
+        await db.execute(
+            "INSERT INTO orders (email, total, payment_intent) VALUES (?, ?, ?)",
+            [email, total, (charge.body as { id: string }).id]
+        );
+        const orderId = db.getLastId();
+
+        await this.mailer.send(email, "Order Confirmation", `Your order #${orderId} has been placed.`);
+        return { orderId, total };
+    }
+}
 
 export const app = new Container();
 
-const db = await Database.getConnection();
-app.singleton("db", () => db);
+app.singleton("db", () => Database.getConnection());
+
+app.singleton("payments", () => new Api(process.env.PAYMENTS_URL ?? "https://api.stripe.com", {
+    bearerToken: process.env.STRIPE_SECRET_KEY ?? ""
+}));
 
 app.singleton("mailer", () => new Messenger());
 
-app.singleton("log", () => Log);
-
-app.register("orderService", (c) => {
-    return new OrderService(
-        c.get("db"),
-        c.get("mailer"),
-        c.get("log")
-    );
-});
+app.register("orderService", () => new OrderService(
+    app.get<Promise<Database>>("db"),
+    app.get<Api>("payments"),
+    app.get<Messenger>("mailer")
+));
 ```
 
-`src/routes/orders.ts`:
+`src/routes/orders.ts`, imported in `app.ts` before `startServer()` (Chapter 2):
 
 ```typescript
 import { Router } from "tina4-nodejs";
-import { app } from "../container";
+import { app, OrderService } from "../container";
 
 Router.post("/api/orders", async (req, res) => {
     const orderService = app.get<OrderService>("orderService");
-    const result = await orderService.place(req.body);
-    return res.status(201).json(result);
+    try {
+        const result = await orderService.place(req.body.email, Number(req.body.total));
+        return res.status(201).json(result);
+    } catch (err) {
+        return res.status(402).json({ error: (err as Error).message });
+    }
 });
 ```
+
+`orderService` is transient, so each request builds one from whatever `db`, `payments` and `mailer` are registered at that moment.
 
 ---
 
 ## 10. Testing with the DI Container
 
-Swap real services for test doubles without touching production code:
+A test needs the same services as production, but cheap ones it can throw away. Because the route asks the container, a test swaps a registration for a real alternative and the route never notices:
+
+| Service | Production | Test |
+|---------|------------|------|
+| `db` | Your app database | An in-memory SQLite database, new for every test |
+| `mailer` | Your mail provider | A mail server on your machine, such as GreenMail |
+| `payments` | `https://api.stripe.com` | The provider's sandbox |
+
+Nothing here is a fake. The in-memory database runs real SQL. The local mail server receives real email. The sandbox answers real HTTP requests.
+
+Stripe's test mode is a sandbox. So is a small Tina4 app on your machine that answers the one call your code makes. Create one with `tina4 init nodejs payments-sandbox` and give it this file-based route:
 
 ```typescript
-import { Container } from "tina4-nodejs";
+// payments-sandbox/src/routes/v1/payment_intents/post.ts
+export const noAuth = true;
 
-// Production container
+export default async (req, res) => {
+    return res.json({ id: `pi_test_${Date.now()}`, amount: req.body.amount, status: "succeeded" });
+};
+```
+
+Start it with `tina4 serve --port 7200`. Then the test registers the real services:
+
+```typescript
+// tests/orders.test.ts
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { Api, Messenger, TestClient, getToken } from "tina4-nodejs";
+import { Database } from "tina4-nodejs/orm";
 import { app } from "../src/container";
+import "../src/routes/orders";
 
-// In tests: override specific services
+const SANDBOX = process.env.PAYMENTS_SANDBOX ?? "127.0.0.1:7200";
+const SMTP_HOST = "127.0.0.1";
+
 beforeEach(() => {
-    app.unregister("mailer");
-    app.singleton("mailer", () => ({
-        send: async () => ({ success: true, messageId: "test-123" })
-    }));
+    app.singleton("db", async () => {
+        const db = await Database.getConnection("sqlite::memory:");
+        await db.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, total REAL, payment_intent TEXT)");
+        return db;
+    });
+    app.singleton("mailer", () => new Messenger({ host: SMTP_HOST, port: 4025, encryption: "none", fromAddress: "shop@example.test" }));
+    app.singleton("payments", () => new Api(`http://${SANDBOX}`, { allowHosts: [SANDBOX] }));
 });
 
 afterEach(() => {
-    // Restore after each test
-    app.unregister("mailer");
-    app.singleton("mailer", () => new Messenger());
+    app.singleton("db", () => Database.getConnection());
+});
+
+test("an order is charged, saved and confirmed", async () => {
+    const email = `buyer-${Date.now()}@example.test`;
+    const client = new TestClient();
+    const res = await client.post("/api/orders", {
+        json: { email, total: 19.99 },
+        headers: { Authorization: `Bearer ${getToken({ user_id: 1 })}` }
+    });
+
+    assert.equal(res.status, 201);
+
+    const db = await app.get<Promise<Database>>("db");
+    const order = await db.fetchOne<{ email: string; payment_intent: string }>(
+        "SELECT * FROM orders WHERE id = ?", [res.json().orderId]);
+    assert.equal(order?.email, email);
+    assert.ok(order?.payment_intent.startsWith("pi_test_"));
+
+    const inbox = await new Messenger({ imapHost: SMTP_HOST, imapPort: 4143, imapEncryption: "none",
+                                        imapUser: email, imapPass: email }).inbox();
+    assert.deepEqual(inbox.map(message => message.subject), ["Order Confirmation"]);
 });
 ```
 
-The test installs a no-op mailer. Route handlers use `app.get("mailer")`; they never know the difference.
+Run it with `npx tsx --test tests/orders.test.ts`, with the sandbox and the mail server running. Each registration points at something real and local:
+
+- `sqlite::memory:` is a full SQLite database that lives only as long as the connection. Every test gets an empty one, so tests cannot see each other's rows.
+- GreenMail accepts mail for any address and opens a mailbox for it, with the address as both login and password. The test reads that mailbox over IMAP to prove the email went out.
+- `Api` refuses private addresses such as `127.0.0.1` by default, a guard against server-side request forgery. `allowHosts` opens exactly the sandbox's host and port, so the guard stays on for everything else.
+
+The route handlers never change. The container is the only seam.
 
 ---
 
@@ -249,25 +322,26 @@ curl http://localhost:7148/api/store/99  # should return 404
 ```typescript
 import { Container, Log } from "tina4-nodejs";
 
+type Product = { id: number; name: string; basePrice: number; category: string };
+
+const products: Product[] = [
+    { id: 1, name: "Wireless Keyboard", basePrice: 79.99, category: "Electronics" },
+    { id: 2, name: "Yoga Mat", basePrice: 29.99, category: "Fitness" },
+    { id: 3, name: "Standing Desk", basePrice: 549.99, category: "Electronics" }
+];
+
+const discounts: Record<string, number> = { Electronics: 0.05, Fitness: 0.10 };
+
 export const store = new Container();
 
 // Repository: source of truth
 store.singleton("productRepo", () => ({
-    findById: (id: number) => {
-        const products = [
-            { id: 1, name: "Wireless Keyboard", basePrice: 79.99, category: "Electronics" },
-            { id: 2, name: "Yoga Mat", basePrice: 29.99, category: "Fitness" },
-            { id: 3, name: "Standing Desk", basePrice: 549.99, category: "Electronics" }
-        ];
-        return products.find(p => p.id === id) ?? null;
-    },
-    findAll: () => []
+    findById: (id: number) => products.find(p => p.id === id) ?? null
 }));
 
 // Price service: applies category discounts
 store.singleton("priceService", () => ({
     calculate: (basePrice: number, category: string) => {
-        const discounts: Record<string, number> = { Electronics: 0.05, Fitness: 0.10 };
         const discount = discounts[category] ?? 0;
         return {
             original: basePrice,
@@ -280,11 +354,14 @@ store.singleton("priceService", () => ({
 // Logger singleton
 store.singleton("logger", () => Log);
 
-// Product service: transient, depends on repo and price service
-store.register("productService", (c) => {
-    const repo = c.get<ReturnType<typeof createProductRepo>>("productRepo");
-    const pricing = c.get<ReturnType<typeof createPriceService>>("priceService");
-    const log = c.get<typeof Log>("logger");
+type ProductRepo = { findById: (id: number) => Product | null };
+type PriceService = { calculate: (basePrice: number, category: string) => { original: number; discount: number; final: number } };
+
+// Product service: transient, depends on repo, price service and logger
+store.register("productService", () => {
+    const repo = store.get<ProductRepo>("productRepo");
+    const pricing = store.get<PriceService>("priceService");
+    const log = store.get<typeof Log>("logger");
 
     return {
         getById: (id: number) => {
@@ -296,13 +373,9 @@ store.register("productService", (c) => {
         }
     };
 });
-
-// Type helpers (not real -- illustrative)
-function createProductRepo() { return {} as any; }
-function createPriceService() { return {} as any; }
 ```
 
-`src/routes/store.ts`:
+`src/routes/store.ts`, imported in `app.ts` before `startServer()`:
 
 ```typescript
 import { Router } from "tina4-nodejs";
@@ -333,7 +406,7 @@ If you call `get("db")` before `register("db", ...)`, the container throws. Ther
 
 ### 2. Circular dependencies
 
-`serviceA` depends on `serviceB`, which depends on `serviceA`. The container will recurse infinitely and crash.
+`serviceA` depends on `serviceB`, which depends on `serviceA`. Each factory calls the other until Node throws `RangeError: Maximum call stack size exceeded`.
 
 **Fix:** Circular dependencies indicate a design problem. Extract shared logic into a third service that neither depends on the other.
 
