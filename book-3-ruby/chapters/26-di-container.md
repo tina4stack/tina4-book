@@ -4,9 +4,9 @@
 
 Your route handler creates a `Tina4::Database` instance directly. Your mailer instantiates its SMTP connection inline. Your PDF generator calls `Tina4::API.new(...)` inside the method body.
 
-Hard dependencies make code hard to test (you cannot swap the real database for a fake one), hard to reconfigure (the connection string is buried in 12 files), and hard to share (every caller creates its own instance instead of sharing one).
+Hard dependencies make code hard to test (you cannot point the route at a throwaway database), hard to reconfigure (the connection string is buried in 12 files), and hard to share (every caller creates its own instance instead of sharing one).
 
-A DI container is a registry. You register services by name once. Everything that needs a service asks the container for it by name. Tests register fake implementations. Production registers real ones.
+A DI container is a registry. You register services by name once. Everything that needs a service asks the container for it by name. Production registers the real database, mail server and payment provider. Tests register real ones that are cheap to run: an in-memory database, a mail server on your machine, the payment provider's sandbox.
 
 ---
 
@@ -137,80 +137,91 @@ Remove all registered services and their cached instances.
 Tina4::Container.reset
 ```
 
-Use `reset` in tests to start fresh between test cases and register test doubles.
+Use `reset` in tests to start fresh between test cases, then register the services that test needs.
 
 ---
 
 ## 7. Testing With the Container
 
-Swap real services for fakes in tests without changing production code. `Tina4::TestClient` sends a request through your routes in the same process, so the route picks up whatever the container holds at that moment.
+A test needs the same services as production, but cheap ones it can throw away. Because every route asks the container, a test swaps a registration for a real alternative and the route never notices:
+
+| Service | Production | Test |
+|---------|------------|------|
+| `:database` | Your app database | An in-memory SQLite database, new for every test |
+| `:mailer` | Your mail provider | A mail server on your machine, such as GreenMail |
+| `:stripe` | `https://api.stripe.com` | The provider's sandbox |
+
+Nothing here is a fake. The in-memory database runs real SQL. The local mail server receives real email. The sandbox answers real HTTP requests.
+
+Stripe's test mode is a sandbox. So is a small Tina4 app on your machine that answers the one call your code makes. Create one with `tina4 init ruby payments-sandbox` and give it this route:
+
+```ruby
+# payments-sandbox/src/routes/payment_intents.rb
+Tina4::Router.post("/v1/payment_intents") do |request, response|
+  response.json({ id: "pi_test_#{Time.now.to_i}", amount: request.body["amount"], status: "succeeded" })
+end.no_auth
+```
+
+Start it with `tina4 serve --port 7200`. Then the test registers the real services:
 
 ```ruby
 # test/test_orders.rb
 require "minitest/autorun"
-require "ostruct"
 require "tina4ruby"
 
 Tina4.initialize!(Dir.pwd)  # load .env and discover src/routes, as the server does
 
-class FakeMailer
-  attr_reader :sent
-
-  def initialize
-    @sent = []
-  end
-
-  def send(**opts)
-    @sent << opts
-    { success: true }
-  end
-end
-
-class FakeStripe
-  def post(path, body:)
-    OpenStruct.new(success?: true, json: { "id" => "pi_test_123" })
-  end
-end
-
-class FakeDatabase
-  def execute(sql, params = [])
-    true
-  end
-
-  def get_last_id
-    42  # Simulated insert id
-  end
-end
-
 class OrderTest < Minitest::Test
+  SANDBOX = ENV.fetch("PAYMENTS_SANDBOX", "127.0.0.1:7200")
+  SMTP_HOST = "127.0.0.1"
+
   def setup
     Tina4::Container.reset
-    @mailer = FakeMailer.new
 
-    Tina4::Container.register(:database, FakeDatabase.new)
-    Tina4::Container.register(:mailer, @mailer)
-    Tina4::Container.register(:stripe, FakeStripe.new)
+    db = Tina4::Database.new("sqlite::memory:")
+    db.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, total REAL, payment_intent TEXT)")
+    Tina4::Container.register(:database, db)
+
+    Tina4::Container.register(:mailer,
+      Tina4::Messenger.new(host: SMTP_HOST, port: 4025, encryption: "none", from_address: "shop@example.test"))
+
+    Tina4::Container.register(:stripe,
+      Tina4::API.new("http://#{SANDBOX}", allow_hosts: [SANDBOX]))
   end
 
   def teardown
     Tina4::Container.reset
   end
 
-  def test_order_sends_confirmation_email
+  def test_order_is_charged_saved_and_confirmed
+    email = "buyer-#{Time.now.to_i}@example.test"
     token = Tina4::Auth.get_token({ "user_id" => 1 })
     result = Tina4::TestClient.new.post("/api/orders",
-      json: { email: "alice@example.com", total: 19.99 },
+      json: { email: email, total: 19.99 },
       headers: { "Authorization" => "Bearer #{token}" })
 
     assert_equal 201, result.status
-    assert_equal 42, result.json["order_id"]
-    assert_equal 1, @mailer.sent.length
-    assert_equal "Order Confirmation", @mailer.sent.first[:subject]
+
+    order = Tina4::Container.get(:database).fetch_one("SELECT * FROM orders WHERE id = ?", [result.json["order_id"]])
+    assert_equal email, order[:email]
+    assert order[:payment_intent].start_with?("pi_test_")
+
+    inbox = Tina4::Messenger.new(imap_host: SMTP_HOST, imap_port: 4143, imap_encryption: "none",
+                                 imap_username: email, imap_password: email).inbox
+    assert_equal ["Order Confirmation"], inbox.map { |message| message[:subject] }
   end
 end
 ```
 
-Run it from the project root with `ruby test/test_orders.rb`. No real database, no real Stripe, no real email -- the test runs in milliseconds and never touches external services. `Tina4.initialize!` loads `.env` and your route files the way the server does at boot. `POST` routes need a bearer token, so the test signs one with `Tina4::Auth.get_token`, which reads `TINA4_SECRET` from that `.env`.
+Run it from the project root with `ruby test/test_orders.rb`, with the sandbox and the mail server running. `Tina4.initialize!` loads `.env` and your route files the way the server does at boot. `POST` routes need a bearer token, so the test signs one with `Tina4::Auth.get_token`, which reads `TINA4_SECRET` from that `.env`.
+
+Each registration points at something real and local:
+
+- `sqlite::memory:` is a full SQLite database that lives only as long as the connection. Every test gets an empty one, so tests cannot see each other's rows.
+- GreenMail accepts mail for any address and opens a mailbox for it, with the address as both login and password. The test reads that mailbox over IMAP to prove the email went out.
+- `Tina4::API` refuses private addresses such as `127.0.0.1` by default, a guard against server-side request forgery. `allow_hosts:` opens exactly the sandbox's host and port, so the guard stays on for everything else.
+
+The route code is the same in production and in the test. The container is the only seam.
 
 ---
 
