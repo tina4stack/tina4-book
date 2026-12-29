@@ -1102,7 +1102,7 @@ The login handler reads the `redirect` parameter after successful authentication
 Tina4::Router.post("/api/login") do |request, response|
   # ... validate credentials ...
 
-  redirect_url = request.params["redirect"] || "/dashboard"
+  redirect_url = request.query["redirect"] || "/dashboard"
 
   response.call({
     token: token,

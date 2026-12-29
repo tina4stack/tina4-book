@@ -80,13 +80,13 @@ request.params["post_id"] # "42"
 
 ### query
 
-Query string parameters live in the same `params` hash:
+Query string parameters live in their own `query` hash. `params` holds route parameters only, so a query value never shows up there:
 
 ```ruby
 # Request: /search?q=keyboard&page=2&sort=price
-request.params["q"]    # "keyboard"
-request.params["page"] # "2"
-request.params["sort"] # "price"
+request.query["q"]    # "keyboard"
+request.query["page"] # "2"
+request.query["sort"] # "price"
 ```
 
 ### body
@@ -144,7 +144,7 @@ Tina4::Router.post("/debug/request") do |request, response|
     method: request.method,
     path: request.path,
     params: request.params,
-    query: request.params,
+    query: request.query,
     body: request.body,
     headers: request.headers,
     ip: request.ip,
@@ -877,7 +877,7 @@ end
 
 **Cause:** GET requests carry no body. Browsers and curl send none by convention.
 
-**Fix:** Use `request.params` for GET parameters. The body populates only for POST, PUT, and PATCH requests.
+**Fix:** Use `request.query` for GET parameters. The body populates only for POST, PUT, and PATCH requests.
 
 ### 3. Body is nil for JSON requests
 
