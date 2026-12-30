@@ -174,8 +174,8 @@ This chapter lists every variable the Ruby framework reads, grouped by subsystem
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `TINA4_GRAPHQL_AUTO_SCHEMA` | `true` | When `true`, the GraphQL module auto-generates a schema from registered ORM models. Set `false` to require an explicit schema. |
-| `TINA4_GRAPHQL_ENDPOINT` | `/graphql` | Path the GraphQL handler is mounted at when the caller doesn't pass an explicit path. |
+| `TINA4_GRAPHQL_AUTO_SCHEMA` | `true` | Read by `Tina4::GraphQL.auto_schema_enabled?` for your own start-up code. `schema.from_orm` doesn't check it. |
+| `TINA4_GRAPHQL_ENDPOINT` | `/graphql` | Path `gql.register_route` mounts the GraphQL routes on when it's called without a path. POST runs queries and mutations; GET runs queries only, or serves the GraphiQL page when there's no `query` parameter. |
 
 ---
 
