@@ -347,8 +347,8 @@ The app-facing `Ai` client and the developer dashboard share the `TINA4_AI_*` na
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `TINA4_GRAPHQL_ENDPOINT` | `/graphql` | URL path the framework binds the GraphQL handler to. The same value is used when generating `__schema` links and the dev-dashboard query console URL. |
-| `TINA4_GRAPHQL_AUTO_SCHEMA` | `true` | Auto-generate the GraphQL schema from registered ORM models. Set to `false` to skip introspection scaffolding when you supply a hand-written schema. |
+| `TINA4_GRAPHQL_ENDPOINT` | `/graphql` | Path `$gql->register()` mounts the GraphQL route on when it's called without a path. The route answers POST only. |
+| `TINA4_GRAPHQL_AUTO_SCHEMA` | `true` | When `false`, `$gql->fromOrm(...)` adds nothing to the schema, so you declare it yourself with `addType()` and `addQuery()`. |
 
 ---
 
