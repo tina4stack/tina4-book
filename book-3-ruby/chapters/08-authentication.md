@@ -140,7 +140,6 @@ is_correct = Tina4::Auth.check_password("my-secure-password", stored_hash)
 ### Registration Example
 
 ```ruby
-# @noauth
 Tina4::Router.post("/api/register") do |request, response|
   body = request.body
 
@@ -176,7 +175,7 @@ Tina4::Router.post("/api/register") do |request, response|
     message: "Registration successful",
     user: user
   }, 201)
-end
+end.no_auth
 ```
 
 ```bash
@@ -199,7 +198,6 @@ curl -X POST http://localhost:7147/api/register \
 Here is the complete login flow: the client sends credentials, the server validates them, and returns a JWT token.
 
 ```ruby
-# @noauth
 Tina4::Router.post("/api/login") do |request, response|
   body = request.body
 
@@ -220,30 +218,30 @@ Tina4::Router.post("/api/login") do |request, response|
   end
 
   # Check the password
-  unless Tina4::Auth.check_password(body["password"], user["password_hash"])
+  unless Tina4::Auth.check_password(body["password"], user[:password_hash])
     next response.json({ error: "Invalid email or password" }, 401)
   end
 
   # Generate a token
   token = Tina4::Auth.get_token({
-    user_id: user["id"],
-    email: user["email"],
-    name: user["name"]
+    user_id: user[:id],
+    email: user[:email],
+    name: user[:name]
   })
 
   response.json({
     message: "Login successful",
     token: token,
     user: {
-      id: user["id"],
-      name: user["name"],
-      email: user["email"]
+      id: user[:id],
+      name: user[:name],
+      email: user[:email]
     }
   })
-end
+end.no_auth
 ```
 
-Notice the `@noauth` comment. The login endpoint must be public -- you cannot require a token to get a token.
+Notice the `.no_auth` after the closing `end`. The login endpoint must be public -- you cannot require a token to get a token.
 
 ```bash
 curl -X POST http://localhost:7147/api/login \
@@ -381,41 +379,37 @@ Every route in the group requires a valid token.
 
 ---
 
-## 7. @noauth and @secured Decorators
+## 7. .no_auth and .secure
 
-As introduced in Chapter 2, these decorators control authentication at the route level.
+As introduced in Chapter 2, two chained methods control the built-in token check on a single route.
 
-### @noauth -- Skip Authentication
+### .no_auth -- Public Write Routes
 
-Use `@noauth` for public endpoints that should bypass any global or group-level auth:
+`GET` routes are already public. Chain `.no_auth` on a write route that anyone may call, such as sign-in and registration:
 
 ```ruby
-# @noauth
 Tina4::Router.get("/api/public/health") do |request, response|
   response.json({ status: "ok" })
 end
 
-# @noauth
 Tina4::Router.post("/api/login") do |request, response|
   # Login logic
-end
+end.no_auth
 
-# @noauth
 Tina4::Router.post("/api/register") do |request, response|
   # Registration logic
-end
+end.no_auth
 ```
 
-### @secured -- Require Authentication for GET Routes
+### .secure -- Require Authentication for GET Routes
 
-By default, POST, PUT, PATCH, and DELETE routes are considered secured. GET routes are public. Use `@secured` to explicitly protect a GET route:
+By default, POST, PUT, PATCH, and DELETE routes are secured. GET routes are public. Chain `.secure` to protect a GET route:
 
 ```ruby
-# @secured
 Tina4::Router.get("/api/me") do |request, response|
   # This GET route requires authentication
   response.json(request.user)
-end
+end.secure
 ```
 
 ### Role-Based Authorization
@@ -557,8 +551,8 @@ Build a complete authentication system with registration, login, profile viewing
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `POST` | `/api/register` | @noauth | Create an account. Validate name, email, password (min 8 chars). |
-| `POST` | `/api/login` | @noauth | Login. Return JWT token. |
+| `POST` | `/api/register` | `.no_auth` | Create an account. Validate name, email, password (min 8 chars). |
+| `POST` | `/api/login` | `.no_auth` | Login. Return JWT token. |
 | `GET` | `/api/profile` | secured | Get current user's profile from token. |
 | `PUT` | `/api/profile` | secured | Update name and email. |
 | `PUT` | `/api/profile/password` | secured | Change password. Require current password. |
@@ -653,7 +647,6 @@ end
 Create `src/routes/auth.rb`:
 
 ```ruby
-# @noauth
 Tina4::Router.post("/api/register") do |request, response|
   body = request.body
 
@@ -687,9 +680,8 @@ Tina4::Router.post("/api/register") do |request, response|
   user = db.fetch_one("SELECT id, name, email, role, created_at FROM users WHERE id = last_insert_rowid()")
 
   response.json({ message: "Registration successful", user: user }, 201)
-end
+end.no_auth
 
-# @noauth
 Tina4::Router.post("/api/login") do |request, response|
   body = request.body
 
@@ -704,23 +696,23 @@ Tina4::Router.post("/api/login") do |request, response|
     [body["email"]]
   )
 
-  if user.nil? || !Tina4::Auth.check_password(body["password"], user["password_hash"])
+  if user.nil? || !Tina4::Auth.check_password(body["password"], user[:password_hash])
     next response.json({ error: "Invalid email or password" }, 401)
   end
 
   token = Tina4::Auth.get_token({
-    user_id: user["id"],
-    email: user["email"],
-    name: user["name"],
-    role: user["role"]
+    user_id: user[:id],
+    email: user[:email],
+    name: user[:name],
+    role: user[:role]
   })
 
   response.json({
     message: "Login successful",
     token: token,
-    user: { id: user["id"], name: user["name"], email: user["email"], role: user["role"] }
+    user: { id: user[:id], name: user[:name], email: user[:email], role: user[:role] }
   })
-end
+end.no_auth
 
 # Get current user profile
 Tina4::Router.get("/api/profile", middleware: [method(:auth_middleware)]) do |request, response|
@@ -758,7 +750,7 @@ Tina4::Router.put("/api/profile", middleware: [method(:auth_middleware)]) do |re
 
   db.execute(
     "UPDATE users SET name = ?, email = ? WHERE id = ?",
-    [body["name"] || current["name"], body["email"] || current["email"], user_id]
+    [body["name"] || current[:name], body["email"] || current[:email], user_id]
   )
 
   updated = db.fetch_one(
@@ -785,7 +777,7 @@ Tina4::Router.put("/api/profile/password", middleware: [method(:auth_middleware)
 
   user = db.fetch_one("SELECT password_hash FROM users WHERE id = ?", [user_id])
 
-  unless Tina4::Auth.check_password(body["current_password"], user["password_hash"])
+  unless Tina4::Auth.check_password(body["current_password"], user[:password_hash])
     next response.json({ error: "Current password is incorrect" }, 401)
   end
 
@@ -867,13 +859,13 @@ end
 
 **Fix:** Store tokens in `httpOnly` cookies when possible -- they cannot be accessed by JavaScript. For SPAs that must use `localStorage`, implement strict Content Security Policy headers and sanitize all user input.
 
-### 5. Forgetting @noauth on Login
+### 5. Forgetting .no_auth on Login
 
 **Problem:** Your login endpoint returns 401 -- you cannot log in because the endpoint requires authentication.
 
-**Cause:** If you have global auth middleware, the login endpoint needs the `@noauth` annotation to bypass it.
+**Cause:** `POST` routes need a bearer token by default, and a comment such as `# @noauth` does not change that.
 
-**Fix:** Add `# @noauth` before your login and register routes. Without it, users cannot authenticate because authentication is required to authenticate -- a catch-22.
+**Fix:** Chain `.no_auth` on your login and register routes: `end.no_auth`. Without it, users cannot authenticate because authentication is required to authenticate -- a catch-22.
 
 ### 6. Password Hash Column Too Short
 

@@ -220,7 +220,6 @@ end
 Create `src/routes/auth.rb`:
 
 ```ruby
-# @noauth
 Tina4::Router.post("/api/auth/register") do |request, response|
   body = request.body
 
@@ -241,29 +240,28 @@ Tina4::Router.post("/api/auth/register") do |request, response|
 
   user = db.fetch_one("SELECT id, name, email, role FROM users WHERE id = last_insert_rowid()")
   response.json({ message: "Registration successful", user: user }, 201)
-end
+end.no_auth
 
-# @noauth
 Tina4::Router.post("/api/auth/login") do |request, response|
   body = request.body
 
   db = Tina4.database
   user = db.fetch_one("SELECT * FROM users WHERE email = ?", [body["email"]])
 
-  if user.nil? || !Tina4::Auth.check_password(body["password"] || "", user["password_hash"])
+  if user.nil? || !Tina4::Auth.check_password(body["password"] || "", user[:password_hash])
     next response.json({ error: "Invalid email or password" }, 401)
   end
 
   token = Tina4::Auth.get_token({
-    user_id: user["id"], email: user["email"], name: user["name"], role: user["role"]
+    user_id: user[:id], email: user[:email], name: user[:name], role: user[:role]
   })
 
   response.json({
     message: "Login successful",
     token: token,
-    user: { id: user["id"], name: user["name"], email: user["email"], role: user["role"] }
+    user: { id: user[:id], name: user[:name], email: user[:email], role: user[:role] }
   })
-end
+end.no_auth
 
 Tina4::Router.get("/api/profile", middleware: [method(:auth_middleware)]) do |request, response|
   db = Tina4.database
@@ -335,9 +333,9 @@ Tina4::Router.group("/api/tasks", middleware: [method(:auth_middleware)]) do
     db = Tina4.database
     user_id = request.user["user_id"]
 
-    status = request.params["status"]
-    priority = request.params["priority"]
-    assigned = request.params["assigned_to_me"]
+    status = request.query["status"]
+    priority = request.query["priority"]
+    assigned = request.query["assigned_to_me"]
 
     sql = "SELECT t.*, u1.name AS creator_name, u2.name AS assignee_name FROM tasks t LEFT JOIN users u1 ON t.created_by = u1.id LEFT JOIN users u2 ON t.assigned_to = u2.id"
     conditions = []
@@ -400,11 +398,11 @@ Tina4::Router.group("/api/tasks", middleware: [method(:auth_middleware)]) do
     if body["assigned_to"] && body["assigned_to"].to_i != user_id
       assignee = db.fetch_one("SELECT name, email FROM users WHERE id = ?", [body["assigned_to"]])
       if assignee
-        Tina4::Queue.produce("send-email", {
-          to: assignee["email"],
+        Tina4::Queue.new(topic: "send-email").push({
+          to: assignee[:email],
           subject: "New task assigned: #{body['title']}",
           template: "emails/task-assigned.html",
-          data: { task_title: body["title"], assignee_name: assignee["name"], assigner_name: request.user["name"] }
+          data: { task_title: body["title"], assignee_name: assignee[:name], assigner_name: request.user["name"] }
         })
       end
     end
@@ -433,8 +431,8 @@ Tina4::Router.group("/api/tasks", middleware: [method(:auth_middleware)]) do
     existing = db.fetch_one("SELECT * FROM tasks WHERE id = ?", [id])
     next response.json({ error: "Task not found" }, 404) if existing.nil?
 
-    completed_at = existing["completed_at"]
-    if body["status"] == "done" && existing["status"] != "done"
+    completed_at = existing[:completed_at]
+    if body["status"] == "done" && existing[:status] != "done"
       completed_at = Time.now.strftime("%Y-%m-%d %H:%M:%S")
     elsif body["status"] && body["status"] != "done"
       completed_at = nil
@@ -443,12 +441,12 @@ Tina4::Router.group("/api/tasks", middleware: [method(:auth_middleware)]) do
     db.execute(
       "UPDATE tasks SET title = ?, description = ?, status = ?, priority = ?, assigned_to = ?, due_date = ?, completed_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
       [
-        body["title"] || existing["title"],
-        body["description"] || existing["description"],
-        body["status"] || existing["status"],
-        body["priority"] || existing["priority"],
-        body.key?("assigned_to") ? body["assigned_to"] : existing["assigned_to"],
-        body["due_date"] || existing["due_date"],
+        body["title"] || existing[:title],
+        body["description"] || existing[:description],
+        body["status"] || existing[:status],
+        body["priority"] || existing[:priority],
+        body.key?("assigned_to") ? body["assigned_to"] : existing[:assigned_to],
+        body["due_date"] || existing[:due_date],
         completed_at,
         id
       ]
@@ -575,15 +573,15 @@ Tina4::Router.get("/api/dashboard/stats", middleware: [method(:auth_middleware)]
     )
 
     stats = {
-      total_tasks: total["count"],
-      todo: todo["count"],
-      in_progress: in_progress["count"],
-      done: done["count"],
-      overdue: overdue["count"],
+      total_tasks: total[:count],
+      todo: todo[:count],
+      in_progress: in_progress[:count],
+      done: done[:count],
+      overdue: overdue[:count],
       recent_tasks: recent
     }
 
-    Tina4.cache_set(cache_key, stats, 30)
+    Tina4.cache_set(cache_key, stats, ttl: 30)
   end
 
   response.json(stats)
@@ -652,21 +650,24 @@ Any user creates, updates, or deletes a task. The task routes (Step 4) notify co
 
 Create the queue consumer for task assignment notifications:
 
-```ruby
-Tina4::Queue.consume("send-email") do |job|
-  mail = Tina4::Messenger.new
-  mail.to = job.payload["to"]
-  mail.subject = job.payload["subject"]
+```bash
+tina4ruby generate queue send-email
+```
 
-  if job.payload["template"]
-    mail.html_template = job.payload["template"]
-    mail.template_data = job.payload["data"] || {}
+Fill in `handle_send_email` in the generated `src/services/send_email_consumer.rb`:
+
+```ruby
+def handle_send_email(payload)
+  mail = Tina4::Messenger.new
+
+  if payload["template"]
+    html = Tina4::Frond.new(template_dir: "src/templates").render(payload["template"], payload["data"] || {})
+    result = mail.send(to: payload["to"], subject: payload["subject"], body: html, html: true)
   else
-    mail.body = job.payload["body"] || ""
+    result = mail.send(to: payload["to"], subject: payload["subject"], body: payload["body"] || "")
   end
 
-  mail.send
-  true
+  raise "Email not sent: #{result[:message]}" unless result[:success]
 end
 ```
 
@@ -697,7 +698,7 @@ Create `src/templates/emails/task-assigned.html`:
 Start the queue worker in a separate terminal:
 
 ```bash
-tina4 queue work
+bundle exec tina4ruby queue work send-email
 ```
 
 ---
@@ -1089,7 +1090,7 @@ TaskFlow is a solid foundation. Here are ideas for extending it.
 
 **Problem:** Task assignment emails are queued but never sent.
 
-**Fix:** Run `tina4 queue work` in a separate terminal or as a systemd service.
+**Fix:** Run `bundle exec tina4ruby queue work send-email` in a separate terminal or as a systemd service. Name the topic: with no topic the worker reads the `default` queue.
 
 ### 4. Token Expired During Long Sessions
 

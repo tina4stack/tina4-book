@@ -4,24 +4,32 @@
 
 Some work does not fit inside an HTTP request. A heartbeat that pings a health check endpoint every 30 seconds. A queue consumer that processes jobs continuously.
 
-These are background services: long-running processes that start with the app and run until it stops.
+These are background services: long-running work that starts with the app and runs until it stops.
 
-Tina4's Service Runner manages background services. Register a service with a name and a block. The runner starts it in a background thread. The service runs for the lifetime of the app. If it crashes, the runner restarts it.
+Tina4's Service Runner manages background services. Register a service with a name, a schedule, and a block. The runner starts it in a background thread and calls your block on that schedule. It hands every call a `ServiceContext`, and `ctx.running` turns `false` when the service is asked to stop.
 
 ---
 
 ## 2. Defining a Service
 
 ```ruby
-Tina4::ServiceRunner.register("heartbeat") do
-  loop do
-    Tina4::Log.info("Heartbeat", status: "alive", time: Time.now.utc.iso8601)
-    sleep 30
-  end
+Tina4.service("heartbeat", interval: 30) do |ctx|
+  Tina4::Log.info("Heartbeat", status: "alive", time: Time.now.utc.iso8601)
 end
 ```
 
-The block runs in a background thread. The `loop` keeps it alive. `sleep 30` yields control between iterations.
+The runner calls the block straight away, then every 30 seconds, in a background thread. You write no loop and no `sleep`.
+
+The option you pass picks the schedule:
+
+| Option | What the runner does |
+|--------|----------------------|
+| `interval: 30` | Calls the block, waits 30 seconds, calls it again |
+| `timing: "0 8 * * *"` | Calls the block when the cron expression matches (here, 08:00 every day) |
+| `daemon: true` | Calls the block once and lets it run its own loop: `while ctx.running` |
+| none | Calls the block once |
+
+`Tina4.service` passes the options through to `Tina4::ServiceRunner.register`, which takes them as its third argument: `Tina4::ServiceRunner.register("heartbeat", nil, interval: 30) { |ctx| ... }`.
 
 ---
 
@@ -31,16 +39,21 @@ The block runs in a background thread. The `loop` keeps it alive. `sleep 30` yie
 Tina4::ServiceRunner.start
 ```
 
-Call this once, typically in your app startup file after route definitions. Called with no argument, `start` launches every registered service in a background thread.
+Called with no argument, `start` launches every registered service in its own background thread. Call it once, in `app.rb`. Put your services in `src/services/` and let the runner load them:
 
 ```ruby
-# config/app.rb
+# app.rb
+require "tina4ruby"
 
-require_relative "../src/routes/api"
-require_relative "../src/services/background"
-
+Tina4.initialize!(__dir__)          # .env, database, routes
+Tina4::ServiceRunner.discover       # loads every .rb file in src/services/
 Tina4::ServiceRunner.start
+Tina4.on_shutdown { Tina4::ServiceRunner.stop }
+
+Tina4.run!(__dir__)
 ```
+
+`Tina4.initialize!` runs first so the database is connected before the first service runs. `Tina4.run!` sees the app is already initialized and goes straight to serving. The `on_shutdown` line is covered in section 12.
 
 ---
 
@@ -64,7 +77,7 @@ Tina4::ServiceRunner.stop("heartbeat")
 Tina4::ServiceRunner.stop
 ```
 
-`stop` signals the thread to terminate. The runner waits for the thread to finish its current iteration before stopping.
+`stop` sets `ctx.running` to `false` and waits up to 5 seconds for the service's thread to finish. An `interval:` or `timing:` service stops at its next check. A `daemon:` service stops when its own loop next looks at `ctx.running`. A block that never looks at `ctx.running`, such as a bare `loop do`, cannot be stopped this way: `stop` gives up after 5 seconds and the thread keeps running.
 
 ---
 
@@ -76,43 +89,31 @@ Tina4::ServiceRunner.is_running("heartbeat")
 
 Tina4::ServiceRunner.list
 # => [
-#      { name: "heartbeat", running: true,  last_run: <Time>, error_count: 0, options: {...} },
-#      { name: "metrics",   running: false, last_run: nil,    error_count: 0, options: {...} }
+#      { name: "heartbeat", options: { interval: 30 }, running: true,  last_run: <Time>, error_count: 0 },
+#      { name: "metrics_collector", options: { interval: 60 }, running: false, last_run: nil, error_count: 0 }
 #    ]
 ```
 
 ---
 
-## 7. Automatic Restart on Failure
+## 7. What Happens When a Service Fails
 
-If a service crashes, the runner restarts it with an exponential backoff delay.
+When the block raises, the runner logs the error and adds one to `error_count`. What happens next depends on the schedule:
+
+- `interval:` and `timing:` services keep going. The next call runs on schedule. After `max_retries` failures in a row (default 3) plus one more, the service stops.
+- A `daemon:` service is called again after one second, up to `max_retries` more times.
+- A service with no schedule runs once and is not restarted.
 
 ```ruby
-Tina4::ServiceRunner.register("unreliable_service") do
-  loop do
-    begin
-      do_something_that_might_fail
-      sleep 10
-    rescue => e
-      Tina4::Log.error("Service error", service: "unreliable_service", error: e.message)
-      # re-raise to trigger restart, or rescue and continue
-      raise
-    end
-  end
+Tina4.service("payment_sync", interval: 10, max_retries: 5) do |ctx|
+  sync_payments
+rescue => e
+  Tina4::Log.error("Service error", service: "payment_sync", error: e.message)
+  raise  # re-raise so the runner counts the failure
 end
 ```
 
-If the block raises, the runner logs the error, waits (1s, 2s, 4s... up to 60s), then restarts the service.
-
-Set `max_restarts` to cap automatic restarts:
-
-```ruby
-Tina4::ServiceRunner.register("payment_sync", max_restarts: 5) do
-  # ...
-end
-```
-
-After 5 restarts, the service is marked as `:failed` and not restarted again.
+A success resets the count, so `max_retries: 5` lets the sync fail five times in a row and keep running. One more failure in that run stops it, and `list` shows `running: false`.
 
 ---
 
@@ -121,78 +122,71 @@ After 5 restarts, the service is marked as `:failed` and not restarted again.
 The most common background service: processing a queue continuously.
 
 ```ruby
-Tina4::ServiceRunner.register("email_consumer") do
+Tina4.service("email_consumer", daemon: true) do |ctx|
   queue = Tina4::Queue.new(topic: "emails")
+  mail = Tina4::Messenger.new
 
-  loop do
+  while ctx.running
     job = queue.pop
 
     if job.nil?
-      sleep 2  # No jobs -- wait before polling again
+      sleep 1  # No jobs -- wait before polling again
       next
     end
 
+    payload = job.payload
     begin
-      payload = job.payload
-      send_email(payload[:to], payload[:subject], payload[:body])
+      result = mail.send(to: payload["to"], subject: payload["subject"], body: payload["body"])
+      raise result[:message] unless result[:success]
       job.complete
 
-      Tina4::Log.info("Email sent", to: payload[:to], subject: payload[:subject])
+      Tina4::Log.info("Email sent", to: payload["to"], subject: payload["subject"])
     rescue => e
       job.fail(e.message)
-      Tina4::Log.error("Email failed", to: payload[:to], error: e.message)
+      Tina4::Log.error("Email failed", to: payload["to"], error: e.message)
     end
   end
 end
 ```
+
+A payload comes back from the queue with string keys, so read `payload["to"]`, not `payload[:to]`. `mail.send` returns `{ success:, message:, id: }` rather than raising, so check `result[:success]` before you mark the job complete.
 
 ---
 
 ## 9. Scheduled Task Service
 
-Run a task on a schedule using a service with sleep-based timing.
+Run a task on a schedule with a cron expression.
 
 ```ruby
-Tina4::ServiceRunner.register("daily_report") do
-  loop do
-    now = Time.now
+Tina4.service("daily_report", timing: "0 8 * * *") do |ctx|
+  Tina4::Log.info("Generating daily report")
 
-    # Run at 08:00 every day
-    if now.hour == 8 && now.min == 0
-      Tina4::Log.info("Generating daily report")
+  db = Tina4.database
+  row = db.fetch_one("SELECT COUNT(*) AS orders FROM orders WHERE DATE(created_at) = DATE('now')")
 
-      db = Tina4::Container.resolve(:database)
-      rows = db.query("SELECT COUNT(*) as orders FROM orders WHERE DATE(created_at) = DATE('now')")
-
-      Tina4::Log.info("Daily report complete", orders_today: rows.first["orders"])
-
-      sleep 61  # Skip past the current minute to avoid re-running
-    else
-      sleep 30  # Check every 30 seconds
-    end
-  end
+  Tina4::Log.info("Daily report complete", orders_today: row[:orders])
 end
 ```
+
+The runner checks the expression every 5 seconds (`TINA4_SERVICE_SLEEP`) and calls the block once in each matching minute.
 
 ---
 
 ## 10. Metrics Collector Service
 
 ```ruby
-Tina4::ServiceRunner.register("metrics_collector") do
-  loop do
-    mem_mb = `ps -o rss= -p #{Process.pid}`.strip.to_i / 1024
+Tina4.service("metrics_collector", interval: 60) do |ctx|
+  mem_mb = `ps -o rss= -p #{Process.pid}`.strip.to_i / 1024
 
-    Tina4::Log.info("Metrics",
-      memory_mb:  mem_mb,
-      pid:        Process.pid,
-      threads:    Thread.list.count
-    )
-
-    sleep 60
-  end
+  Tina4::Log.info("Metrics",
+    memory_mb:  mem_mb,
+    pid:        Process.pid,
+    threads:    Thread.list.count
+  )
 end
 ```
+
+`ps -o rss=` works on Linux and macOS.
 
 ---
 
@@ -217,23 +211,29 @@ metrics_collector: running
 
 ## 12. Shutdown Hooks
 
-Register cleanup logic that runs when a service is stopped.
+A service cleans up when it is stopped. In a `daemon:` service, the code after the `while ctx.running` loop is the shutdown hook: it runs once `stop` turns `ctx.running` off.
 
 ```ruby
-Tina4::ServiceRunner.register("database_sync") do |service|
-  db = Tina4::Container.resolve(:database)
-
-  service.on_stop do
-    Tina4::Log.info("Database sync shutting down -- flushing pending writes")
-    db.flush
+Tina4.service("database_sync", daemon: true) do |ctx|
+  while ctx.running
+    sync_records(Tina4.database)
+    sleep 1
   end
 
-  loop do
-    sync_records(db)
-    sleep 5
-  end
+  Tina4::Log.info("Database sync shutting down -- finishing the last batch")
+  sync_records(Tina4.database)
 end
 ```
+
+Keep the `sleep` inside the loop short. `stop` waits up to 5 seconds, so a service that sleeps longer can be cut off before it reaches its cleanup.
+
+Tina4's own shutdown, on `SIGTERM` or `SIGINT`, drains requests and closes the database, but it does not stop your services. Register that in `app.rb`, as in section 3:
+
+```ruby
+Tina4.on_shutdown { Tina4::ServiceRunner.stop }
+```
+
+`on_shutdown` hooks run while the database is still open, so the cleanup above can still write.
 
 ---
 
@@ -243,9 +243,9 @@ end
 
 Background services run in threads, not separate processes. A runaway service that consumes 100% CPU affects the HTTP server running in the same process. Keep service work lightweight or move heavy computation to separate processes via the queue system.
 
-### 2. sleep is required in loops
+### 2. A daemon loop needs a sleep
 
-A `loop` with no `sleep` spins the CPU at 100%. Always `sleep` between iterations.
+A `daemon:` service runs its own loop. A loop with no `sleep` spins the CPU at 100%. `interval:` and `timing:` services do the waiting for you.
 
 ### 3. Thread safety
 
@@ -255,21 +255,11 @@ Services share memory with the main thread. Access shared mutable state (global 
 COUNTER_MUTEX = Mutex.new
 COUNTER = { value: 0 }
 
-Tina4::ServiceRunner.register("counter_service") do
-  loop do
-    COUNTER_MUTEX.synchronize { COUNTER[:value] += 1 }
-    sleep 1
-  end
+Tina4.service("counter_service", interval: 1) do |ctx|
+  COUNTER_MUTEX.synchronize { COUNTER[:value] += 1 }
 end
 ```
 
 ### 4. stop on shutdown
 
-In production, call `Tina4::ServiceRunner.stop` (no argument stops every service) in a signal trap to cleanly shut down services before the process exits.
-
-```ruby
-trap("SIGTERM") do
-  Tina4::ServiceRunner.stop
-  exit 0
-end
-```
+Register `Tina4.on_shutdown { Tina4::ServiceRunner.stop }` instead of trapping `SIGTERM` yourself. `Tina4.run!` installs its own `SIGTERM` and `SIGINT` handlers, to drain requests and close the database, and they replace a `trap("SIGTERM")` you set earlier in `app.rb`. Your trap never runs, so your services are never stopped.

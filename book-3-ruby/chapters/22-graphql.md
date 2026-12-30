@@ -312,15 +312,15 @@ schema.add_query("posts", type: "[Post]") do |root, args, ctx|
   posts = db.fetch("SELECT * FROM posts WHERE published = 1 ORDER BY created_at DESC")
 
   posts.each do |post|
-    post["author"] = db.fetch_one(
+    post[:author] = db.fetch_one(
       "SELECT id, name, email FROM users WHERE id = ?",
-      [post["user_id"]]
+      [post[:user_id]]
     )
-    post["comments"] = db.fetch(
+    post[:comments] = db.fetch(
       "SELECT * FROM comments WHERE post_id = ? ORDER BY created_at",
-      [post["id"]]
+      [post[:id]]
     )
-    post["commentCount"] = post["comments"].length
+    post[:commentCount] = post[:comments].length
   end
 
   posts
@@ -333,15 +333,15 @@ schema.add_query("post", type: "Post",
 
   next nil if post.nil?
 
-  post["author"] = db.fetch_one(
+  post[:author] = db.fetch_one(
     "SELECT id, name, email FROM users WHERE id = ?",
-    [post["user_id"]]
+    [post[:user_id]]
   )
-  post["comments"] = db.fetch(
+  post[:comments] = db.fetch(
     "SELECT * FROM comments WHERE post_id = ? ORDER BY created_at",
-    [post["id"]]
+    [post[:id]]
   )
-  post["commentCount"] = post["comments"].length
+  post[:commentCount] = post[:comments].length
 
   post
 end
@@ -353,9 +353,9 @@ schema.add_query("user", type: "User",
 
   next nil if user.nil?
 
-  user["posts"] = db.fetch(
+  user[:posts] = db.fetch(
     "SELECT id, title FROM posts WHERE user_id = ?",
-    [user["id"]]
+    [user[:id]]
   )
 
   user
@@ -623,15 +623,15 @@ schema.add_query("posts", type: "[Post]") do |root, args, ctx|
   posts = db.fetch("SELECT * FROM posts WHERE published = 1 ORDER BY created_at DESC")
 
   posts.each do |post|
-    post["author"] = db.fetch_one(
+    post[:author] = db.fetch_one(
       "SELECT id, name, email FROM users WHERE id = ?",
-      [post["user_id"]]
+      [post[:user_id]]
     )
-    post["comments"] = db.fetch(
+    post[:comments] = db.fetch(
       "SELECT * FROM comments WHERE post_id = ? ORDER BY created_at",
-      [post["id"]]
+      [post[:id]]
     )
-    post["commentCount"] = post["comments"].length
+    post[:commentCount] = post[:comments].length
   end
 
   posts
@@ -644,15 +644,15 @@ schema.add_query("post", type: "Post",
 
   next nil if post.nil?
 
-  post["author"] = db.fetch_one(
+  post[:author] = db.fetch_one(
     "SELECT id, name, email FROM users WHERE id = ?",
-    [post["user_id"]]
+    [post[:user_id]]
   )
-  post["comments"] = db.fetch(
+  post[:comments] = db.fetch(
     "SELECT * FROM comments WHERE post_id = ? ORDER BY created_at",
-    [post["id"]]
+    [post[:id]]
   )
-  post["commentCount"] = post["comments"].length
+  post[:commentCount] = post[:comments].length
 
   post
 end
@@ -667,9 +667,9 @@ schema.add_query("user", type: "User",
 
   next nil if user.nil?
 
-  user["posts"] = db.fetch(
+  user[:posts] = db.fetch(
     "SELECT id, title FROM posts WHERE user_id = ?",
-    [user["id"]]
+    [user[:id]]
   )
 
   user
@@ -897,7 +897,7 @@ No error message. No hint that the field requires admin access. The field is sim
 **Fix:** Use the exact field name the client will query. If the client sends `{ post { author { name } } }`, the hash must have an `"author"` key:
 
 ```ruby
-post["author"] = db.fetch_one("SELECT id, name FROM users WHERE id = ?", [post["user_id"]])
+post[:author] = db.fetch_one("SELECT id, name FROM users WHERE id = ?", [post[:user_id]])
 ```
 
 ### 3. Mutation Returns Null
@@ -926,11 +926,11 @@ schema.add_query("posts", type: "[Post]") do |root, args, ctx|
   db = Tina4.database
   posts = db.fetch("SELECT * FROM posts ORDER BY created_at DESC")
 
-  user_ids = posts.map { |p| p["user_id"] }.uniq
+  user_ids = posts.map { |p| p[:user_id] }.uniq
   users = db.fetch("SELECT * FROM users WHERE id IN (#{user_ids.join(',')})")
-  user_map = users.each_with_object({}) { |u, h| h[u["id"]] = u }
+  user_map = users.each_with_object({}) { |u, h| h[u[:id]] = u }
 
-  posts.each { |p| p["author"] = user_map[p["user_id"]] }
+  posts.each { |p| p[:author] = user_map[p[:user_id]] }
   posts
 end
 ```

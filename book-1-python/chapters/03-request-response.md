@@ -73,7 +73,7 @@ curl http://localhost:7146/users/5/posts/hello-world
 {"user_id":5,"slug":"hello-world"}
 ```
 
-### request.params
+### request.query
 
 Query string parameters live in a dictionary. Each key holds a single value unless the same key appears multiple times -- then Tina4 stores a list:
 
@@ -81,9 +81,9 @@ Query string parameters live in a dictionary. Each key holds a single value unle
 @get("/search")
 async def search(request, response):
     return response.json({
-        "q": request.params.get("q", ""),
-        "page": int(request.params.get("page", 1)),
-        "sort": request.params.get("sort", "relevance")
+        "q": request.query.get("q", ""),
+        "page": int(request.query.get("page", 1)),
+        "sort": request.query.get("sort", "relevance")
     })
 ```
 
@@ -94,6 +94,8 @@ curl "http://localhost:7146/search?q=laptop&page=2&sort=price"
 ```json
 {"q":"laptop","page":2,"sort":"price"}
 ```
+
+Don't look for query values in `request.params`. That dictionary holds route parameters only, the `{id}` and `*` parts of the pattern, so `request.params.get("q")` on this route returns nothing. A route value never mixes with a client's query value of the same name: on `/products/{id}` called as `/products/42?id=99`, `request.params["id"]` is `"42"` and `request.query["id"]` is `"99"`.
 
 ### request.body
 
@@ -881,7 +883,7 @@ async def submit_contact(request, response):
 
 @get("/api/contact/submissions")
 async def list_submissions(request, response):
-    status = request.params.get("status")
+    status = request.query.get("status")
 
     if status:
         filtered = [s for s in submissions if s["status"] == status]
@@ -935,7 +937,7 @@ async def list_submissions(request, response):
 
 **Cause:** GET requests carry no body. Browsers and curl send none by convention.
 
-**Fix:** Use `request.params` for GET parameters. The body populates only for POST, PUT, and PATCH requests.
+**Fix:** Use `request.query` for GET parameters. The body populates only for POST, PUT, and PATCH requests.
 
 ### 2. Forgetting the Content-Type header
 

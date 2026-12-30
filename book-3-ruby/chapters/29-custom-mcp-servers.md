@@ -194,7 +194,7 @@ Test tool functions directly, or test via the MCP protocol:
 def test_lookup_customer
   result = db.fetch_one("SELECT * FROM customers WHERE email = ?", ["alice@example.com"])
   assert result != nil
-  assert_equal "alice@example.com", result["email"]
+  assert_equal "alice@example.com", result[:email]
 end
 
 # Test via MCP protocol
@@ -266,9 +266,9 @@ Tina4.mcp_resource("crm://stats", description: "CRM statistics", server: crm_mcp
   customers = db.fetch_one("SELECT COUNT(*) as count FROM customers")
   orders = db.fetch_one("SELECT COUNT(*) as count, SUM(total) as revenue FROM orders")
   {
-    customers: customers["count"],
-    orders: orders["count"],
-    revenue: orders["revenue"]
+    customers: customers[:count],
+    orders: orders[:count],
+    revenue: orders[:revenue]
   }
 end
 

@@ -173,12 +173,14 @@ end
 `connection.close` terminates the client's connection from the server side. This triggers the `:close` event:
 
 ```ruby
-Tina4::Router.websocket "/ws/secure" do |connection, event, data|
+Tina4::Router.websocket "/ws/secure", secure: true do |connection, event, data|
   case event
   when :open
-    token = connection.params["token"]
-    unless valid_token?(token)
-      connection.send(JSON.generate({ error: "Invalid token" }))
+    # The token was checked on the upgrade; connection.auth is its payload
+    if connection.auth["role"] == "admin"
+      connection.send(JSON.generate({ type: "welcome", user_id: connection.auth["user_id"] }))
+    else
+      connection.send(JSON.generate({ error: "Admins only" }))
       connection.close
     end
   when :message
@@ -188,6 +190,8 @@ Tina4::Router.websocket "/ws/secure" do |connection, event, data|
   end
 end
 ```
+
+`secure: true` makes Tina4 check the token on the upgrade, before your block runs. `Tina4::Router.secure_websocket` does the same. The client sends the token as an `Authorization: Bearer` header, as the `bearer` subprotocol (`new WebSocket(url, ["bearer", token])` in a browser), or as `?token=` on the URL. A missing or invalid token gets `401 Unauthorized` and the connection never opens. When it does open, `connection.auth` holds the token's verified payload. Don't read the token from `connection.params`: that only holds the `{name}` parts of the route path.
 
 ---
 

@@ -291,13 +291,13 @@ The `:int` and `:float` types act as both a constraint and a converter. If the U
 
 ## 4. Query Parameters
 
-Query parameters are key-value pairs after the `?` in a URL. Access them through `request.params`:
+Query parameters are key-value pairs after the `?` in a URL. Access them through `request.query`:
 
 ```ruby
 Tina4::Router.get("/search") do |request, response|
-  q = request.params["q"] || ""
-  page = (request.params["page"] || 1).to_i
-  limit = (request.params["limit"] || 10).to_i
+  q = request.query["q"] || ""
+  page = (request.query["page"] || 1).to_i
+  limit = (request.query["limit"] || 10).to_i
 
   response.json({
     query: q,
@@ -316,7 +316,7 @@ curl "http://localhost:7147/search?q=keyboard&page=2&limit=20"
 {"query":"keyboard","page":2,"limit":20,"offset":20}
 ```
 
-Missing query parameter? `request.params["key"]` returns `nil`. Use `||` to provide defaults.
+Missing query parameter? `request.query["key"]` returns `nil`. Use `||` to provide defaults.
 
 ---
 
@@ -501,39 +501,37 @@ Middleware runs in order: `log_request` first, then `require_api_key`, then the 
 
 ---
 
-## 7. Route Decorators: @noauth and @secured
+## 7. Public and Protected Routes
 
-Tina4 provides two decorators for controlling authentication at the route level.
+Every route starts with a default: `GET` is public, and `POST`, `PUT`, `PATCH`, and `DELETE` need a bearer token. One chained method flips that default for a single route.
 
-### @noauth -- Public Routes
+### .no_auth -- Public Write Routes
 
-When your application has global authentication middleware, `@noauth` marks specific routes as public:
+Chain `.no_auth` to open a write route to everyone, such as a contact form or a webhook:
 
 ```ruby
-# @noauth
-Tina4::Router.get("/api/public/info") do |request, response|
-  response.json({
-    app: "My Store",
-    version: "1.0.0"
-  })
-end
+Tina4::Router.post("/api/contact") do |request, response|
+  response.json({ received: true }, 201)
+end.no_auth
 ```
 
-The `@noauth` comment tells Tina4 to skip authentication for this route, even if global auth middleware guards the parent group.
+```bash
+curl -X POST http://localhost:7147/api/contact
+# 201 Created
+```
 
-### @secured -- Protected GET Routes
+### .secure -- Protected GET Routes
 
-`@secured` marks a GET route as requiring authentication:
+Chain `.secure` when a `GET` route must require a token:
 
 ```ruby
-# @secured
 Tina4::Router.get("/api/profile") do |request, response|
-  # request.user is populated by the auth middleware
+  # request.user holds the verified token payload
   response.json({ user: request.user })
-end
+end.secure
 ```
 
-By default, `POST`, `PUT`, `PATCH`, and `DELETE` routes are secured. `GET` routes are public unless you add `@secured`. Reading is open. Writing demands credentials.
+Reading is open. Writing demands credentials. A comment such as `# @noauth` or `# @secured` above a route does nothing in Tina4 Ruby, so use the chained methods.
 
 ---
 
@@ -651,31 +649,30 @@ Tina4 uses this template for unmatched routes when the file exists.
 
 ## 10. Route Listing via CLI
 
-As your application grows, you need to see all registered routes at a glance:
+As your application grows, you need to see all registered routes at a glance. `tina4 routes` runs `bundle exec tina4ruby routes` in your project, which loads your route files and prints the table. With the routes from this chapter loaded, it starts like this:
 
 ```bash
-tina4 routes
+bundle exec tina4ruby routes
 ```
 
 ```
-Method   Path                          Middleware          Auth
-------   ----                          ----------          ----
-GET      /hello                        -                   public
-GET      /products                     -                   public
-POST     /products                     -                   secured
-PUT      /products/{id}                -                   secured
-PATCH    /products/{id}                -                   secured
-DELETE   /products/{id}                -                   secured
-GET      /api/v1/users                 -                   public
-GET      /api/v1/users/{id:int}        -                   public
-POST     /api/v1/users                 -                   secured
-GET      /api/admin/dashboard          require_api_key     public
-GET      /api/admin/users              require_api_key     public
-GET      /api/public/info              -                   @noauth
-GET      /api/profile                  -                   @secured
-GET      /search                       -                   public
-GET      /docs/*                       -                   public
+Registered Routes:
+------------------------------------------------------------
+  GET      /hello
+  GET      /products
+  POST     /products
+  PUT      /products/{id}
+  PATCH    /products/{id}
+  DELETE   /products/{id}
+  ...
+  POST     /api/contact
+  GET      /api/profile
+  GET      /docs/*
+------------------------------------------------------------
+Total: 31 routes
 ```
+
+The listing shows the method and the path. It does not mark which routes need a token: the write-route default, `.no_auth` and `.secure` are not shown. Only a route registered with a legacy per-route `auth_handler` gets an `[AUTH]` marker.
 
 ---
 
@@ -792,7 +789,7 @@ $next_id = 6
 
 # List all products, optionally filter by category
 Tina4::Router.get("/api/products") do |request, response|
-  category = request.params["category"]
+  category = request.query["category"]
 
   if category
     filtered = $products.select { |p| p[:category].downcase == category.downcase }

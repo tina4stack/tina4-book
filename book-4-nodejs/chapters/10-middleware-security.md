@@ -1105,9 +1105,9 @@ function safeMiddleware(req, res, next) {
 
 **Problem:** You defined middleware in a file, but Tina4 does not recognize it.
 
-**Cause:** The file is not inside the auto-loaded directory.
+**Cause:** Nothing imports the file. Tina4 only loads the route files named after an HTTP method (`get.ts`, `post.ts`, and the rest) in `src/routes/`. Any other file, inside `src/routes/` or not, runs only when something imports it.
 
-**Fix:** Put middleware files inside `src/routes/`. Tina4 auto-loads all files in that directory. If you place middleware in a separate folder, import it in a file inside `src/routes/`.
+**Fix:** Import the middleware file in `app.ts` before `startServer()`, or from a route file that uses it. A `Router.use()` call in that file then registers the middleware.
 
 ### 11. Short-Circuiting Skips Cleanup
 
@@ -1558,7 +1558,7 @@ export const meta = { noAuth: true };
 export default async function (req: Tina4Request, res: Tina4Response) {
     // ... validate credentials ...
 
-    const redirectUrl: string = req.params.redirect || "/dashboard";
+    const redirectUrl: string = req.query.redirect || "/dashboard";
 
     return res.json({
         token,

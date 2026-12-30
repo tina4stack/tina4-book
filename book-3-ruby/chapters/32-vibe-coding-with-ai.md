@@ -20,16 +20,18 @@ Tina4 gives it nothing to guess about. One ORM. One queue. One template engine. 
 
 ```ruby
 # There is only one way to cache in Tina4
-cached = Tina4.cache_get("products") || Tina4.cache_set("products", db.fetch("SELECT * FROM products"), 300)
+cached = Tina4.cache_get("products")
+unless cached
+  cached = db.fetch("SELECT * FROM products").to_array
+  Tina4.cache_set("products", cached, ttl: 300)
+end
 
 # There is only one way to queue in Tina4
-Tina4::Queue.produce("emails", { to: "user@test.com", subject: "Welcome" })
+Tina4::Queue.new(topic: "emails").push({ to: "user@test.com", subject: "Welcome" })
 
 # There is only one way to send email in Tina4
 mail = Tina4::Messenger.new
-mail.to = "user@test.com"
-mail.subject = "Welcome"
-mail.send
+mail.send(to: "user@test.com", subject: "Welcome", body: "Thanks for signing up.")
 ```
 
 Zero dependencies means zero confusion for AI.

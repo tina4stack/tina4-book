@@ -238,19 +238,21 @@ Only the sender receives the response. Other connected clients see nothing.
 ```php
 Router::websocket("/ws/secure", function ($connection, $data, $event) {
     if ($event === "open") {
-        // Reject unauthenticated connections
-        $token = $connection->params["token"] ?? "";
-        if (!Auth::validToken($token)) {
+        // The token was checked on the upgrade; $connection->auth is its payload
+        if (($connection->auth["role"] ?? "") !== "admin") {
             $connection->send(json_encode([
                 "type" => "error",
-                "message" => "Invalid token"
+                "message" => "Admins only"
             ]));
             $connection->close();
             return;
         }
+        $connection->send(json_encode(["type" => "welcome", "user_id" => $connection->auth["user_id"]]));
     }
-});
+}, true);
 ```
+
+The `true` at the end secures the route, so Tina4 checks the token on the upgrade, before your handler runs. A `@secured` docblock on the handler does the same. The client sends the token as an `Authorization: Bearer` header, as the `bearer` subprotocol (`new WebSocket(url, ["bearer", token])` in a browser), or as `?token=` on the URL. A missing or invalid token gets `401 Unauthorized` and the connection never opens. When it does open, `$connection->auth` holds the token's verified payload. Don't read the token from `$connection->params`: that only holds the `{name}` parts of the route path.
 
 The client receives the close event. Use this for kicking users, enforcing authentication, or cleaning up idle connections.
 

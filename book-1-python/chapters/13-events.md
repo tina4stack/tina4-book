@@ -107,22 +107,22 @@ emit("order.placed", {"order_id": 102})  # Handler does not run
 
 ## 6. Priority Ordering
 
-When multiple handlers listen to the same event, you control which one runs first using the `priority` parameter. Lower numbers run first. Default priority is `10`.
+When multiple handlers listen to the same event, you control which one runs first using the `priority` parameter. Higher numbers run first. Default priority is `0`, so a handler that gives no priority runs after every handler with a positive one.
 
 ```python
 from tina4_python.core.events import on, emit
 
-@on("order.placed", priority=1)
+@on("order.placed", priority=10)
 def validate_stock(payload):
-    print(f"[priority 1] Validating stock for order {payload['order_id']}")
+    print(f"[priority 10] Validating stock for order {payload['order_id']}")
 
 @on("order.placed", priority=5)
 def charge_payment(payload):
     print(f"[priority 5] Charging payment for order {payload['order_id']}")
 
-@on("order.placed", priority=10)
+@on("order.placed", priority=1)
 def send_confirmation(payload):
-    print(f"[priority 10] Sending confirmation for order {payload['order_id']}")
+    print(f"[priority 1] Sending confirmation for order {payload['order_id']}")
 
 emit("order.placed", {"order_id": 200})
 ```
@@ -130,9 +130,9 @@ emit("order.placed", {"order_id": 200})
 Output:
 
 ```
-[priority 1] Validating stock for order 200
+[priority 10] Validating stock for order 200
 [priority 5] Charging payment for order 200
-[priority 10] Sending confirmation for order 200
+[priority 1] Sending confirmation for order 200
 ```
 
 Stock is validated before payment is charged, payment is charged before the confirmation email goes out.
@@ -176,13 +176,13 @@ async def create_order(request, response):
         "items": body["items"]
     }
 
-    # All async handlers run concurrently
+    # Each handler is awaited in turn, in priority order
     await emit_async("order.placed", order)
 
     return response({"message": "Order placed", "order_id": order["order_id"]}, 201)
 ```
 
-`emit_async` gathers all async handlers and runs them concurrently using `asyncio.gather`. Synchronous handlers registered on the same event run first (in priority order), then all async handlers run in parallel.
+`emit_async` runs the handlers one at a time, in priority order. It awaits an async handler before it starts the next one, and calls a synchronous handler directly, so sync and async handlers share the same order. They don't run in parallel: the two handlers above take about 0.15 seconds together, and the warehouse line prints first even though its sleep is longer.
 
 ---
 
@@ -193,11 +193,11 @@ A realistic e-commerce order with five independent concerns:
 ```python
 from tina4_python.core.events import on, emit_async
 
-@on("order.placed", priority=1)
+@on("order.placed", priority=10)
 def reserve_stock(payload):
     print(f"Reserving {len(payload['items'])} items")
 
-@on("order.placed", priority=2)
+@on("order.placed", priority=9)
 def charge_customer(payload):
     print(f"Charging ${payload['total']} to customer {payload['customer_id']}")
 
@@ -213,7 +213,7 @@ async def sync_warehouse(payload):
     await asyncio.sleep(0)
     print(f"Warehouse sync queued for order {payload['order_id']}")
 
-@on("order.placed", priority=10)
+@on("order.placed", priority=1)
 def award_loyalty_points(payload):
     points = int(payload['total'] * 10)
     print(f"Awarding {points} loyalty points to customer {payload['customer_id']}")
@@ -258,9 +258,9 @@ Build a user registration flow using events.
    - Returns `{"user_id": ..., "status": "created"}`
 
 2. Register three handlers for `user.created`:
-   - Priority 1: log the event with timestamp
-   - Priority 2: simulate sending a welcome email
-   - Priority 5: simulate creating a default profile
+   - Priority 10: log the event with timestamp
+   - Priority 5: simulate sending a welcome email
+   - Priority 1: simulate creating a default profile
 
 3. Create a `POST /api/users/{user_id}/deactivate` endpoint that emits `user.deactivated`
 
@@ -295,17 +295,17 @@ def on_app_ready(payload):
     print(f"[{datetime.now(timezone.utc).isoformat()}] Application ready.")
 
 
-@on("user.created", priority=1)
+@on("user.created", priority=10)
 def log_user_created(payload):
     print(f"[{datetime.now(timezone.utc).isoformat()}] user.created: {payload['email']}")
 
 
-@on("user.created", priority=2)
+@on("user.created", priority=5)
 def send_welcome_email(payload):
     print(f"Welcome email dispatched to {payload['email']}")
 
 
-@on("user.created", priority=5)
+@on("user.created", priority=1)
 def create_default_profile(payload):
     print(f"Default profile created for user {payload['user_id']}")
 
@@ -358,11 +358,13 @@ The `emit("app.ready", {})` sits at the bottom of the same file, below the `@onc
 
 **Fix:** Use `emit_async()` from an async context for events that have async handlers. Synchronous handlers always run regardless of which emit variant you use.
 
-### 2. Handler order is non-deterministic at equal priority
+### 2. Handlers at equal priority run in registration order
 
 **Problem:** Two handlers at `priority=5` run in a different order than expected.
 
-**Fix:** Give them distinct priority values. Priority uniqueness within an event gives you guaranteed ordering.
+**Cause:** Handlers that share a priority run in the order they were registered. That order is the order Tina4 imports your files, sorted by path, so moving or renaming a file can swap them.
+
+**Fix:** Give them distinct priority values when the order matters. Priority uniqueness within an event gives you guaranteed ordering.
 
 ### 3. Forgetting once fires exactly once
 

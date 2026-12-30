@@ -146,7 +146,6 @@ Fallback prevents missing key errors in partially translated locales.
 Read the user's preferred locale from a header, cookie, or query param and pass it to `t` with `locale:`. Passing `locale:` per call avoids mutating the shared active locale across concurrent requests.
 
 ```ruby
-# @noauth
 Tina4::Router.get("/api/greeting") do |request, response|
   locale = request.headers["Accept-Language"]&.split(",")&.first&.strip || "en"
   locale = locale[0..1]  # normalize "fr-FR" to "fr"
@@ -191,7 +190,6 @@ puts Tina4::Localization.available_locales.inspect
 Use this to build a language switcher UI.
 
 ```ruby
-# @noauth
 Tina4::Router.get("/api/locales") do |request, response|
   response.json({ locales: Tina4::Localization.available_locales })
 end
