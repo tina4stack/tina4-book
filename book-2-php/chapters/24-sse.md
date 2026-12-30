@@ -466,6 +466,8 @@ Router::post("/api/import", function (Request $request, Response $response) {
 
 The browser shows a progress bar that fills as each row is processed. The user sees exactly where the import stands.
 
+This is a `POST` route, and Tina4 secures `POST` routes by default (Chapter 2). Send a bearer token in the `Authorization` header, or the request stops at `401 Unauthorized` before your handler runs.
+
 ---
 
 ## 7. Custom Content Types
@@ -484,7 +486,7 @@ use Tina4\Database\Database;
 Router::get("/api/export", function (Request $request, Response $response) {
     $generator = function () {
         $db = Database::fromEnv();
-        $result = $db->fetch("SELECT * FROM products", 1000);
+        $result = $db->fetch("SELECT * FROM products", [], 1000);
         foreach ($result->records as $row) {
             yield json_encode($row) . "\n";
         }
@@ -568,7 +570,7 @@ location /events/ {
 
 ### Connection Limits
 
-Each SSE connection is a persistent HTTP connection. Most servers limit concurrent connections. Tina4's built-in server uses `stream_select()` to multiplex thousands of connections in a single process. In production:
+Each SSE connection is a persistent HTTP connection. Most servers limit concurrent connections. Tina4's built-in server serves each request in its own forked process when PHP has the `pcntl` extension, as on Linux, so an open stream never holds up the next request. PHP on Windows has no `pcntl`, so there the built-in server handles one request at a time: while a stream is open, every other request waits for it to end. That is fine for trying one dashboard locally. For real traffic, run it on Linux. In production:
 
 - Monitor open connections
 - Set timeouts on long-running streams
@@ -593,7 +595,7 @@ Router::get("/events/metrics", function (Request $request, Response $response) {
 });
 ```
 
-`$response->stream()` checks `connection_aborted()` after each chunk and breaks the loop when the client disconnects, so dropped clients release their slot immediately.
+Tina4 stops your generator at the first chunk that can no longer reach the client. A client that goes away keeps its slot until your next `yield`, so keep the sleep between messages short.
 
 ### Heartbeat Messages
 
@@ -675,38 +677,52 @@ Router::get("/events/server-metrics", function (Request $request, Response $resp
 
 
 Router::get("/dashboard", function (Request $request, Response $response) {
+    $nonce = $response->cspNonce;
     $html = <<<HTML
     <!DOCTYPE html>
     <html>
-    <head><title>Live Dashboard</title></head>
-    <body style="font-family: system-ui; max-width: 600px; margin: 40px auto; padding: 0 20px;">
+    <head>
+        <title>Live Dashboard</title>
+        <style nonce="{$nonce}">
+            body { font-family: system-ui; max-width: 600px; margin: 40px auto; padding: 0 20px; }
+            #status { color: #888; }
+            #status.up { color: #22c55e; }
+            #status.down { color: #ef4444; }
+            .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px; }
+            .card { background: #f5f5f5; padding: 20px; border-radius: 8px; }
+            .label { color: #888; font-size: 14px; }
+            .value { font-size: 32px; font-weight: 700; }
+            .value.small { font-size: 16px; font-weight: 500; }
+        </style>
+    </head>
+    <body>
         <h1>Server Metrics</h1>
-        <p id="status" style="color: #888;">Connecting...</p>
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px;">
-            <div style="background: #f5f5f5; padding: 20px; border-radius: 8px;">
-                <div style="color: #888; font-size: 14px;">CPU</div>
-                <div id="cpu" style="font-size: 32px; font-weight: 700;">--</div>
+        <p id="status">Connecting...</p>
+        <div class="cards">
+            <div class="card">
+                <div class="label">CPU</div>
+                <div id="cpu" class="value">--</div>
             </div>
-            <div style="background: #f5f5f5; padding: 20px; border-radius: 8px;">
-                <div style="color: #888; font-size: 14px;">Memory</div>
-                <div id="memory" style="font-size: 32px; font-weight: 700;">--</div>
+            <div class="card">
+                <div class="label">Memory</div>
+                <div id="memory" class="value">--</div>
             </div>
-            <div style="background: #f5f5f5; padding: 20px; border-radius: 8px;">
-                <div style="color: #888; font-size: 14px;">Requests/min</div>
-                <div id="requests" style="font-size: 32px; font-weight: 700;">--</div>
+            <div class="card">
+                <div class="label">Requests/min</div>
+                <div id="requests" class="value">--</div>
             </div>
-            <div style="background: #f5f5f5; padding: 20px; border-radius: 8px;">
-                <div style="color: #888; font-size: 14px;">Last Update</div>
-                <div id="time" style="font-size: 16px; font-weight: 500;">--</div>
+            <div class="card">
+                <div class="label">Last Update</div>
+                <div id="time" class="value small">--</div>
             </div>
         </div>
-        <script>
+        <script nonce="{$nonce}">
             const source = new EventSource("/events/server-metrics");
             const status = document.getElementById("status");
 
             source.onopen = function () {
                 status.textContent = "Connected";
-                status.style.color = "#22c55e";
+                status.className = "up";
             };
 
             source.onmessage = function (event) {
@@ -719,7 +735,7 @@ Router::get("/dashboard", function (Request $request, Response $response) {
 
             source.onerror = function () {
                 status.textContent = "Reconnecting...";
-                status.style.color = "#ef4444";
+                status.className = "down";
             };
         </script>
     </body>
@@ -728,6 +744,8 @@ Router::get("/dashboard", function (Request $request, Response $response) {
     return $response->html($html);
 });
 ```
+
+Note the `nonce` on the `<style>` and `<script>` tags. Tina4 sends a Content Security Policy (CSP) header on every response, and by default it only lets inline styles and scripts run when they carry that response's nonce. `$response->cspNonce` gives you the value. Leave it out and the browser blocks the script, so the cards sit on `--` forever. The same policy blocks `style="..."` attributes, which is why the styling lives in the `<style>` block as classes.
 
 Open `http://localhost:7145/dashboard`. The numbers update every three seconds. Stop the server. The status turns red: "Reconnecting..." Start it again. The status turns green. The numbers resume.
 
@@ -744,6 +762,6 @@ No polling. No WebSocket. No JavaScript timers. The browser handles everything.
 - **Named events** let you multiplex different data types on one stream.
 - **Custom content types** let you stream NDJSON, binary, or any format -- pass the type as the second argument to `stream()`.
 - **SSE is for one-way server pushes.** Use WebSocket when the client needs to send data back on the same connection.
-- **Heartbeat comments** keep connections alive through proxies. Tina4 sets `X-Accel-Buffering: no` to disable nginx buffering and breaks the loop on `connection_aborted()` to release dropped clients.
+- **Heartbeat comments** keep connections alive through proxies. Tina4 sets `X-Accel-Buffering: no` to disable nginx buffering, and stops your generator at the first chunk a dropped client can't receive.
 
 One direction. One connection. Real-time data. The server speaks. The client listens. The rest is infrastructure.
