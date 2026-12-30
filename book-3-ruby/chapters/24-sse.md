@@ -64,28 +64,44 @@ SSE uses plain HTTP. No protocol upgrade. No special server support. The server 
 
 ## 3. Your First Stream
 
-Create `src/routes/events.py`:
+Create `src/routes/events.rb`:
 
-```python
-import asyncio
-from tina4_python import get
-
-@get("/events")
-async def stream_events(request, response):
-    async def generate():
-        for i in range(10):
-            yield f"data: {{\"count\": {i}, \"message\": \"tick\"}}\n\n"
-            await asyncio.sleep(1)
-        yield "data: {\"done\": true}\n\n"
-
-    return response.stream(generate())
+```ruby
+Tina4::Router.get("/events") do |request, response|
+  response.stream do |out|
+    10.times do |i|
+      out << "data: #{JSON.generate({ count: i, message: "tick" })}\n\n"
+      sleep 1
+    end
+    out << "data: #{JSON.generate({ done: true })}\n\n"
+  end
+end
 ```
 
 Three things happen here:
 
-1. `generate()` is an async generator. Each `yield` produces one SSE message.
-2. `response.stream()` tells Tina4 to keep the connection open and send each chunk as it arrives.
-3. The framework sets `Content-Type: text/event-stream`, `Cache-Control: no-cache`, and `Connection: keep-alive` for you.
+1. `response.stream` hands your block an output object, `out`. Each `out << "..."` sends one SSE message.
+2. `response.stream` tells Tina4 to keep the connection open and write each chunk the moment you push it.
+3. The framework sets `Content-Type: text/event-stream`, `Cache-Control: no-cache`, and `X-Accel-Buffering: no` for you.
+
+Ruby has no async generators, and you don't need them here. Tina4's built-in server gives every connection its own thread, so `sleep 1` pauses this stream and nothing else.
+
+If you'd rather build the source first and hand it over, `response.stream` also takes anything that responds to `each`, such as an `Enumerator`:
+
+```ruby
+Tina4::Router.get("/events/ticks") do |request, response|
+  ticks = Enumerator.new do |out|
+    3.times do |i|
+      out << "data: #{JSON.generate({ count: i })}\n\n"
+      sleep 1
+    end
+  end
+
+  response.stream(ticks)
+end
+```
+
+Both forms behave the same way. The rest of this chapter uses the block form.
 
 Start the server and test with curl:
 
@@ -96,14 +112,16 @@ curl -N http://localhost:7147/events
 You see one message per second:
 
 ```
-data: {"count": 0, "message": "tick"}
+data: {"count":0,"message":"tick"}
 
-data: {"count": 1, "message": "tick"}
+data: {"count":1,"message":"tick"}
 
-data: {"count": 2, "message": "tick"}
+data: {"count":2,"message":"tick"}
 ```
 
-Each message arrives the moment the server yields it. No buffering. No waiting for the full response.
+Each message arrives the moment the server writes it. No buffering. No waiting for the full response.
+
+Add `-i` to see the headers. The built-in server can't know how long a stream will run, so it sends no `Content-Length` and ends the response by closing the connection. That's why you see `connection: close`. It's expected, and `EventSource` copes with it.
 
 ---
 
@@ -134,9 +152,9 @@ The client receives this as `"line one\nline two"`.
 
 Names the event type. Without it, the browser fires `onmessage`. With it, the browser fires a named event listener.
 
-```python
-yield "event: metrics\ndata: {\"cpu\": 42}\n\n"
-yield "event: alert\ndata: {\"level\": \"high\", \"message\": \"CPU spike\"}\n\n"
+```ruby
+out << "event: metrics\ndata: #{JSON.generate({ cpu: 42 })}\n\n"
+out << "event: alert\ndata: #{JSON.generate({ level: "high", message: "CPU spike" })}\n\n"
 ```
 
 On the client:
@@ -159,31 +177,31 @@ Named events let you multiplex different data types on a single connection.
 
 Sets the last event ID. If the connection drops, the browser sends `Last-Event-ID` in the reconnection request. Your server can resume from where it left off.
 
-```python
-yield f"id: {i}\ndata: {{\"count\": {i}}}\n\n"
+```ruby
+out << "id: #{i}\ndata: #{JSON.generate({ count: i })}\n\n"
 ```
 
 ### The `retry:` Field
 
 Tells the browser how many milliseconds to wait before reconnecting after a disconnect.
 
-```python
-yield "retry: 5000\n\n"  # reconnect after 5 seconds
+```ruby
+out << "retry: 5000\n\n" # reconnect after 5 seconds
 ```
 
 ### The Delimiter
 
 Every SSE message ends with two newlines: `\n\n`. This tells the browser that the message is complete. A single `\n` separates fields within one message.
 
-```python
+```ruby
 # One complete SSE message:
-yield "event: update\nid: 42\ndata: {\"value\": 100}\n\n"
+out << "event: update\nid: 42\ndata: #{JSON.generate({ value: 100 })}\n\n"
 
 # Broken down:
-# event: update\n     ← event type
-# id: 42\n            ← event ID
-# data: {"value": 100}\n  ← payload
-# \n                   ← end of message (blank line)
+# event: update\n        <- event type
+# id: 42\n               <- event ID
+# data: {"value":100}\n  <- payload
+# \n                     <- end of message (blank line)
 ```
 
 ---
@@ -250,21 +268,21 @@ const source = new EventSource(`/events?token=${token}`);
 
 On the server:
 
-```python
-@get("/events")
-async def secure_events(request, response):
-    token = request.query.get("token")
-    payload = Auth.valid_token(token)
-    if not payload:
-        return response({"error": "Unauthorized"}, 401)
+```ruby
+Tina4::Router.get("/events") do |request, response|
+  payload = Tina4::Auth.valid_token(request.query["token"].to_s)
+  next response.json({ error: "Unauthorized" }, 401) unless payload
 
-    async def generate():
-        while True:
-            yield f"data: {{\"user\": \"{payload['email']}\"}}\n\n"
-            await asyncio.sleep(5)
-
-    return response.stream(generate())
+  response.stream do |out|
+    loop do
+      out << "data: #{JSON.generate({ user: payload["email"] })}\n\n"
+      sleep 5
+    end
+  end
+end
 ```
+
+`request.query` is a plain Ruby `Hash` with string keys, so read the token with `request.query["token"]`. A missing token gives `nil`, and `.to_s` turns that into an empty string, which `valid_token` rejects. Check the token before you call `response.stream`: once the stream starts, the status line has already gone out and you can't send a 401 any more.
 
 ---
 
@@ -274,24 +292,22 @@ async def secure_events(request, response):
 
 Stream database metrics every five seconds:
 
-```python
-import asyncio
-from tina4_python import get
-from tina4_python.database import Database
+```ruby
+Tina4::Router.get("/events/dashboard") do |request, response|
+  response.stream do |out|
+    db = Tina4.database
+    loop do
+      orders = db.fetch_one("SELECT count(*) AS total FROM orders")
+      revenue = db.fetch_one("SELECT sum(total) AS revenue FROM orders WHERE date(created_at) = date('now')")
 
-@get("/events/dashboard")
-async def dashboard_stream(request, response):
-    async def generate():
-        db = Database()
-        while True:
-            orders = db.fetch_one("SELECT count(*) as total FROM orders")
-            revenue = db.fetch_one("SELECT sum(total) as revenue FROM orders WHERE date(created_at) = date('now')")
-
-            yield f"data: {{\"orders\": {orders['total']}, \"revenue\": {revenue['revenue'] or 0}}}\n\n"
-            await asyncio.sleep(5)
-
-    return response.stream(generate())
+      out << "data: #{JSON.generate({ orders: orders[:total], revenue: revenue[:revenue] || 0 })}\n\n"
+      sleep 5
+    end
+  end
+end
 ```
+
+`Tina4.database` is the connection from `TINA4_DATABASE_URL` (Chapter 5). `fetch_one` returns a row with symbol keys, so read the columns as `orders[:total]` and `revenue[:revenue]`. The sum is `nil` when there are no orders today, hence the `|| 0`.
 
 The client updates the dashboard numbers without polling. One connection. One query every five seconds. No wasted requests.
 
@@ -299,81 +315,63 @@ The client updates the dashboard numbers without polling. One connection. One qu
 
 Stream deployment status as it happens:
 
-```python
-import asyncio
-import json
-from tina4_python import get
+```ruby
+Tina4::Router.get("/events/deploy/{build_id}") do |request, response|
+  build_id = request.params[:build_id]
+  steps = [
+    ["pull", "Pulling latest code..."],
+    ["install", "Installing dependencies..."],
+    ["test", "Running tests..."],
+    ["build", "Building application..."],
+    ["deploy", "Deploying to production..."],
+    ["done", "Deployment complete"]
+  ]
 
-@get("/events/deploy/{build_id}")
-async def deploy_stream(request, response):
-    build_id = request.params["build_id"]
-
-    async def generate():
-        steps = [
-            ("pull", "Pulling latest code..."),
-            ("install", "Installing dependencies..."),
-            ("test", "Running tests..."),
-            ("build", "Building application..."),
-            ("deploy", "Deploying to production..."),
-            ("done", "Deployment complete"),
-        ]
-
-        for step, message in steps:
-            yield f"event: progress\ndata: {json.dumps({'step': step, 'message': message, 'build_id': build_id})}\n\n"
-            await asyncio.sleep(2)  # simulate work
-
-    return response.stream(generate())
+  response.stream do |out|
+    steps.each do |step, message|
+      out << "event: progress\ndata: #{JSON.generate({ step: step, message: message, build_id: build_id })}\n\n"
+      sleep 2 # simulate work
+    end
+  end
+end
 ```
 
 The browser shows a progress bar that updates in real time. Each step arrives as it completes. The user watches the deployment unfold instead of staring at a spinner.
 
 ### LLM Chat Streaming
 
-Stream AI responses token by token. This is how ChatGPT works:
+Stream AI responses token by token. This is how ChatGPT works.
 
-```python
-import asyncio
-import json
-import urllib.request
-from tina4_python import get
+The upstream API streams SSE too, so you're reading one stream and writing another. `Tina4::API#stream_sse` (the API client from Chapter 21) does the reading. It parses the upstream body into events, each a Hash with `:data` and, when the upstream sends them, `:event`, `:id` and `:retry`:
 
-@get("/events/chat")
-async def chat_stream(request, response):
-    prompt = request.query.get("q", "Hello")
+```ruby
+Tina4::Router.get("/events/chat") do |request, response|
+  prompt = request.query["q"] || "Hello"
+  api = Tina4::API.new("https://api.anthropic.com", headers: {
+    "x-api-key" => ENV.fetch("ANTHROPIC_API_KEY"),
+    "anthropic-version" => "2023-06-01"
+  })
 
-    async def generate():
-        # Call the LLM API with streaming enabled
-        req_data = json.dumps({
-            "model": "claude-sonnet-4-20250514",
-            "max_tokens": 512,
-            "stream": True,
-            "messages": [{"role": "user", "content": prompt}],
-        }).encode()
+  response.stream do |out|
+    # Call the LLM API with streaming enabled
+    api.stream_sse("/v1/messages", method: "POST", body: {
+      model: "claude-sonnet-4-20250514",
+      max_tokens: 512,
+      stream: true,
+      messages: [{ role: "user", content: prompt }]
+    }) do |event|
+      next unless event[:event] == "content_block_delta"
 
-        req = urllib.request.Request(
-            "https://api.anthropic.com/v1/messages",
-            data=req_data,
-            headers={
-                "Content-Type": "application/json",
-                "x-api-key": os.environ["ANTHROPIC_API_KEY"],
-                "anthropic-version": "2023-06-01",
-            },
-        )
+      text = JSON.parse(event[:data]).dig("delta", "text").to_s
+      out << "data: #{JSON.generate({ token: text })}\n\n"
+    end
 
-        with urllib.request.urlopen(req) as resp:
-            for line in resp:
-                line = line.decode().strip()
-                if line.startswith("data: "):
-                    chunk = json.loads(line[6:])
-                    if chunk.get("type") == "content_block_delta":
-                        text = chunk["delta"].get("text", "")
-                        yield f"data: {json.dumps({'token': text})}\n\n"
-                        await asyncio.sleep(0)
-
-        yield "data: {\"done\": true}\n\n"
-
-    return response.stream(generate())
+    out << "data: #{JSON.generate({ done: true })}\n\n"
+  end
+end
 ```
+
+Each token goes out to the browser the moment the upstream sends it. If the upstream call fails part-way, Tina4 logs the error and ends your stream cleanly; the tokens already sent stay sent.
 
 The frontend appends each token as it arrives:
 
@@ -397,31 +395,34 @@ The response builds character by character. The user reads as the AI writes. No 
 
 Upload a CSV, stream the processing status:
 
-```python
-import asyncio
-import json
-from tina4_python import post
+```ruby
+Tina4::Router.post("/api/import") do |request, response|
+  file = request.files["csv"]
+  next response.json({ error: "No file" }, 400) unless file
 
-@post("/api/import")
-async def import_csv(request, response):
-    file = request.files.get("csv")
-    if not file:
-        return response({"error": "No file"}, 400)
+  lines = file["content"].to_s.strip.lines(chomp: true)
+  total = lines.length - 1 # minus header
 
-    lines = file["content"].decode().strip().split("\n")
-    total = len(lines) - 1  # minus header
+  response.stream(content_type: "text/event-stream") do |out|
+    lines.drop(1).each_with_index do |line, index|
+      # Process each row
+      cols = line.split(",")
+      # ... insert into database ...
+      processed = index + 1
+      out << "data: #{JSON.generate({ processed: processed, total: total, percent: (processed * 100.0 / total).round })}\n\n"
+    end
 
-    async def generate():
-        for i, line in enumerate(lines[1:], 1):
-            # Process each row
-            cols = line.split(",")
-            # ... insert into database ...
-            yield f"data: {json.dumps({'processed': i, 'total': total, 'percent': round(i/total*100)})}\n\n"
-            await asyncio.sleep(0)  # yield control
+    out << "data: #{JSON.generate({ done: true, total: total })}\n\n"
+  end
+end
+```
 
-        yield f"data: {json.dumps({'done': True, 'total': total})}\n\n"
+`file["content"]` holds the raw bytes of the upload. `lines(chomp: true)` splits on both `\n` and `\r\n`, so a CSV saved on Windows works too.
 
-    return response.stream(generate(), content_type="text/event-stream")
+POST routes need a bearer token by default (Chapter 8), so send one with the upload:
+
+```bash
+curl -N -H "Authorization: Bearer $TOKEN" -F "csv=@products.csv" http://localhost:7147/api/import
 ```
 
 The browser shows a progress bar that fills as each row is processed. The user sees exactly where the import stands.
@@ -430,28 +431,22 @@ The browser shows a progress bar that fills as each row is processed. The user s
 
 ## 7. Custom Content Types
 
-SSE defaults to `text/event-stream`, but `response.stream()` accepts any content type. Use this for newline-delimited JSON (NDJSON), chunked binary, or custom protocols.
+SSE defaults to `text/event-stream`, but `response.stream` accepts any content type through its `content_type:` keyword. Use this for newline-delimited JSON (NDJSON), chunked binary, or custom protocols.
 
 ### NDJSON Streaming
 
-```python
-import asyncio
-import json
-from tina4_python import get
-
-@get("/api/export")
-async def export_stream(request, response):
-    async def generate():
-        db = Database()
-        result = db.fetch("SELECT * FROM products", limit=1000)
-        for row in result.records:
-            yield json.dumps(row) + "\n"
-            await asyncio.sleep(0)
-
-    return response.stream(generate(), content_type="application/x-ndjson")
+```ruby
+Tina4::Router.get("/api/export") do |request, response|
+  response.stream(content_type: "application/x-ndjson") do |out|
+    db = Tina4.database
+    db.fetch("SELECT * FROM products", limit: 1000).each do |row|
+      out << "#{JSON.generate(row)}\n"
+    end
+  end
+end
 ```
 
-Each line is a complete JSON object. The client reads line by line. No need to parse a giant array. Memory stays flat regardless of how many rows you export.
+Each line is a complete JSON object. The client reads line by line. No need to parse a giant array. The client's memory stays flat regardless of how many rows you export.
 
 ### Consuming NDJSON on the Client
 
@@ -525,41 +520,46 @@ location /events/ {
 
 ### Connection Limits
 
-Each SSE connection is a persistent HTTP connection. Most servers limit concurrent connections. The default asyncio server handles thousands. In production:
+Each SSE connection is a persistent HTTP connection. Most servers limit concurrent connections. Tina4's built-in Ruby server runs one thread per connection, up to 1,024 at once; past that, it waits for a slot to free up before it accepts the next one. An open stream holds its thread for as long as it runs. In production:
 
 - Monitor open connections
 - Set timeouts on long-running streams
 - Close streams when the client no longer needs them
 
-```python
-@get("/events/metrics")
-async def metrics_with_timeout(request, response):
-    async def generate():
-        for _ in range(3600):  # max 1 hour (one message per second)
-            yield f"data: {{\"cpu\": {get_cpu()}}}\n\n"
-            await asyncio.sleep(1)
-        yield "event: timeout\ndata: {\"message\": \"Stream expired. Reconnect.\"}\n\n"
-
-    return response.stream(generate())
+```ruby
+Tina4::Router.get("/events/metrics") do |request, response|
+  response.stream do |out|
+    3600.times do # max 1 hour (one message per second)
+      out << "data: #{JSON.generate({ cpu: get_cpu })}\n\n"
+      sleep 1
+    end
+    out << "event: timeout\ndata: #{JSON.generate({ message: "Stream expired. Reconnect." })}\n\n"
+  end
+end
 ```
+
+`get_cpu` stands in for your own metric source.
+
+When a client goes away, the next write fails. Tina4 catches that, stops running your block, and frees the thread. A stream that writes every second notices a dropped client within a second; one that sleeps for a minute between writes holds its thread for up to a minute. The log records it as `SSE/stream source error: Tina4::HttpServer::ClientGone`. Despite the wording, that's a client leaving, not a fault in your code.
 
 ### Heartbeat Messages
 
 Some proxies and load balancers close idle connections after a timeout (typically 30-60 seconds). Send a heartbeat comment to keep the connection alive:
 
-```python
-async def generate():
-    counter = 0
-    while True:
-        if has_new_data():
-            yield f"data: {json.dumps(get_data())}\n\n"
-        else:
-            yield ": heartbeat\n\n"  # SSE comment (colon prefix) - ignored by EventSource
-        counter += 1
-        await asyncio.sleep(5)
+```ruby
+response.stream do |out|
+  loop do
+    if has_new_data?
+      out << "data: #{JSON.generate(get_data)}\n\n"
+    else
+      out << ": heartbeat\n\n" # SSE comment (colon prefix) - ignored by EventSource
+    end
+    sleep 5
+  end
+end
 ```
 
-Lines starting with `:` are SSE comments. The browser ignores them, but they keep the connection alive through proxies.
+Lines starting with `:` are SSE comments. The browser ignores them, but they keep the connection alive through proxies. Tina4 Ruby doesn't send heartbeats for you, so write them yourself as above. A heartbeat also helps with dropped clients: it's a write, so a quiet stream still notices within one heartbeat that its client has gone.
 
 ---
 
@@ -571,7 +571,7 @@ Build a dashboard that streams server metrics to the browser.
 
 1. SSE endpoint at `GET /events/server-metrics` that streams every 3 seconds:
    - Current timestamp
-   - A random CPU percentage (simulate with `random.randint(10, 90)`)
+   - A random CPU percentage (simulate with `rand(10..90)`)
    - A random memory percentage
    - A random request count
 
@@ -592,67 +592,76 @@ Build a dashboard that streams server metrics to the browser.
 
 ## 11. Solution
 
-Create `src/routes/server_metrics.py`:
+Create `src/routes/server_metrics.rb`:
 
-```python
-import asyncio
-import json
-import random
-from datetime import datetime, timezone
-from tina4_python import get
+```ruby
+require "time"
 
-@get("/events/server-metrics")
-async def server_metrics_stream(request, response):
-    async def generate():
-        yield "retry: 3000\n\n"
-        counter = 0
-        while True:
-            yield f"id: {counter}\ndata: {json.dumps({
-                'timestamp': datetime.now(timezone.utc).isoformat(),
-                'cpu': random.randint(10, 90),
-                'memory': random.randint(30, 85),
-                'requests': random.randint(100, 5000),
-            })}\n\n"
-            counter += 1
-            await asyncio.sleep(3)
+Tina4::Router.get("/events/server-metrics") do |request, response|
+  response.stream do |out|
+    out << "retry: 3000\n\n"
+    counter = 0
+    loop do
+      payload = JSON.generate({
+        timestamp: Time.now.utc.iso8601,
+        cpu: rand(10..90),
+        memory: rand(30..85),
+        requests: rand(100..5000)
+      })
+      out << "id: #{counter}\ndata: #{payload}\n\n"
+      counter += 1
+      sleep 3
+    end
+  end
+end
 
-    return response.stream(generate())
-
-
-@get("/dashboard")
-async def dashboard_page(request, response):
-    html = """
+Tina4::Router.get("/dashboard") do |request, response|
+  nonce = response.csp_nonce
+  html = <<~HTML
     <!DOCTYPE html>
     <html>
-    <head><title>Live Dashboard</title></head>
-    <body style="font-family: system-ui; max-width: 600px; margin: 40px auto; padding: 0 20px;">
+    <head>
+        <title>Live Dashboard</title>
+        <style nonce="#{nonce}">
+            body { font-family: system-ui; max-width: 600px; margin: 40px auto; padding: 0 20px; }
+            #status { color: #888; }
+            #status.up { color: #22c55e; }
+            #status.down { color: #ef4444; }
+            .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px; }
+            .card { background: #f5f5f5; padding: 20px; border-radius: 8px; }
+            .label { color: #888; font-size: 14px; }
+            .value { font-size: 32px; font-weight: 700; }
+            .value.small { font-size: 16px; font-weight: 500; }
+        </style>
+    </head>
+    <body>
         <h1>Server Metrics</h1>
-        <p id="status" style="color: #888;">Connecting...</p>
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px;">
-            <div style="background: #f5f5f5; padding: 20px; border-radius: 8px;">
-                <div style="color: #888; font-size: 14px;">CPU</div>
-                <div id="cpu" style="font-size: 32px; font-weight: 700;">--</div>
+        <p id="status">Connecting...</p>
+        <div class="cards">
+            <div class="card">
+                <div class="label">CPU</div>
+                <div id="cpu" class="value">--</div>
             </div>
-            <div style="background: #f5f5f5; padding: 20px; border-radius: 8px;">
-                <div style="color: #888; font-size: 14px;">Memory</div>
-                <div id="memory" style="font-size: 32px; font-weight: 700;">--</div>
+            <div class="card">
+                <div class="label">Memory</div>
+                <div id="memory" class="value">--</div>
             </div>
-            <div style="background: #f5f5f5; padding: 20px; border-radius: 8px;">
-                <div style="color: #888; font-size: 14px;">Requests/min</div>
-                <div id="requests" style="font-size: 32px; font-weight: 700;">--</div>
+            <div class="card">
+                <div class="label">Requests/min</div>
+                <div id="requests" class="value">--</div>
             </div>
-            <div style="background: #f5f5f5; padding: 20px; border-radius: 8px;">
-                <div style="color: #888; font-size: 14px;">Last Update</div>
-                <div id="time" style="font-size: 16px; font-weight: 500;">--</div>
+            <div class="card">
+                <div class="label">Last Update</div>
+                <div id="time" class="value small">--</div>
             </div>
         </div>
-        <script>
+        <script nonce="#{nonce}">
             const source = new EventSource("/events/server-metrics");
             const status = document.getElementById("status");
 
             source.onopen = function () {
                 status.textContent = "Connected";
-                status.style.color = "#22c55e";
+                status.className = "up";
             };
 
             source.onmessage = function (event) {
@@ -665,14 +674,17 @@ async def dashboard_page(request, response):
 
             source.onerror = function () {
                 status.textContent = "Reconnecting...";
-                status.style.color = "#ef4444";
+                status.className = "down";
             };
         </script>
     </body>
     </html>
-    """
-    return response(html)
+  HTML
+  response.html(html)
+end
 ```
+
+Note the `nonce` on the `<style>` and `<script>` tags. Tina4 sends a Content Security Policy (CSP) header on every response, and by default it only lets inline styles and scripts run when they carry that response's nonce. `response.csp_nonce` gives you the value. Leave it out and the browser blocks the script, so the cards sit on `--` forever. The same policy blocks `style="..."` attributes, which is why the styling lives in the `<style>` block as classes.
 
 Open `http://localhost:7147/dashboard`. The numbers update every three seconds. Stop the server. The status turns red: "Reconnecting..." Start it again. The status turns green. The numbers resume.
 
@@ -683,12 +695,13 @@ No polling. No WebSocket. No JavaScript timers. The browser handles everything.
 ## 12. What You Learned
 
 - **SSE streams data from server to client** over a single HTTP connection. No upgrade. No special protocol.
-- **`response.stream(generator)`** keeps the connection open and flushes each chunk as the generator yields it.
+- **`response.stream { |out| ... }`** keeps the connection open and writes each chunk the moment you push it with `out <<`. It also takes an `Enumerator`, or anything with `each`.
 - **The SSE protocol** uses `data:`, `event:`, `id:`, and `retry:` fields. Messages end with `\n\n`.
 - **`EventSource`** on the client handles connection, parsing, and automatic reconnection.
 - **Named events** let you multiplex different data types on one stream.
-- **Custom content types** let you stream NDJSON, binary, or any format.
+- **Custom content types** let you stream NDJSON, binary, or any format: pass `content_type:` to `stream`.
+- **`Tina4::API#stream_sse`** reads an upstream SSE stream, such as an LLM API, one event at a time.
 - **SSE is for one-way server pushes.** Use WebSocket when the client needs to send data back on the same connection.
-- **Heartbeat comments** keep connections alive through proxies. Tina4 sets `X-Accel-Buffering: no` to disable nginx buffering.
+- **Heartbeat comments** keep connections alive through proxies, and Tina4 Ruby leaves them to you. Tina4 sets `X-Accel-Buffering: no` to disable nginx buffering, and stops your block when a write finds the client gone.
 
 One direction. One connection. Real-time data. The server speaks. The client listens. The rest is infrastructure.
